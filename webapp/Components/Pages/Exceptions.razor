@@ -1,0 +1,24 @@
+@page "/exceptions"
+@inject IPortalData Data
+
+<PageTitle>Exceptions · FSLogix</PageTitle>
+<h1>Exceptions</h1>
+<p class="muted">Everything that needs a look, worst first. Read-only — remediation actions arrive in Phase 2.</p>
+
+<div class="chips">
+    @foreach (var f in new[] { "", "High", "Medium", "Low" })
+    {
+        <button class="chip @(sev == f ? "on" : "")" @onclick="() => sev = f">@(f == "" ? "All" : f)</button>
+    }
+</div>
+
+<DataGrid Result="exceptions" ExportName="exceptions" InitialFilter="@sev" EmptyText="No exceptions — all clear."
+          Columns="@([new Col("Severity"), new Col("Category"), new Col("Subject", "User / computer", UserLink: true), new Col("Region"),
+                      new Col("Detail"), new Col("LastSeen", "Last seen (UTC)")])" />
+
+@code {
+    private QueryResult? exceptions;
+    private string sev = "";
+
+    protected override async Task OnInitializedAsync() => exceptions = await Data.GetExceptionsAsync();
+}

@@ -1,0 +1,125 @@
+@using FslxPortal.Data
+
+@if (Result is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (Result.Error is not null)
+{
+    <div class="error-box">@Result.Error</div>
+}
+else
+{
+    <div class="grid-toolbar">
+        <input class="filter" placeholder="Filter rows…" @bind="filter" @bind:event="oninput" />
+        <span class="muted">@Filtered.Count() of @Result.Rows.Count rows · data from @Fmt.Cell(Result.RetrievedAt) UTC</span>
+        @if (!string.IsNullOrEmpty(ExportName))
+        {
+            <a class="btn" href="/export/@(ExportName).csv" target="_blank">Export CSV</a>
+        }
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    @foreach (var c in VisibleColumns)
+                    {
+                        <th @onclick="() => SortBy(c.Name)">@(c.Title ?? c.Name)@(sortCol == c.Name ? (sortDesc ? " ▼" : " ▲") : "")</th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Filtered.Take(pageSize))
+                {
+                    <tr>
+                        @foreach (var c in VisibleColumns)
+                        {
+                            var v = Result.Value(row, c.Name);
+                            var css = Fmt.Badge(c.Name, v);
+                            <td class="@(WrapColumns.Contains(c.Name) ? "wrap" : null)">
+                                @if (c.UserLink && v is not null)
+                                {
+                                    <a href="/user?q=@Uri.EscapeDataString(v.ToString()!)">@Fmt.Cell(v)</a>
+                                }
+                                else if (!string.IsNullOrEmpty(css))
+                                {
+                                    <span class="@css">@Fmt.Cell(v)</span>
+                                }
+                                else
+                                {
+                                    @Fmt.Cell(v)
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (Filtered.Count() > pageSize)
+    {
+        <button class="btn" @onclick="() => pageSize += 200">Show more</button>
+    }
+    @if (Result.Rows.Count == 0)
+    {
+        <p class="muted">@EmptyText</p>
+    }
+}
+
+@code {
+    [Parameter] public QueryResult? Result { get; set; }
+    [Parameter] public IReadOnlyList<Col>? Columns { get; set; }
+    [Parameter] public string? ExportName { get; set; }
+    [Parameter] public string EmptyText { get; set; } = "Nothing to show.";
+    [Parameter] public string? InitialFilter { get; set; }
+
+    private static readonly HashSet<string> WrapColumns = new(StringComparer.OrdinalIgnoreCase) { "Path", "Detail", "Message", "Flags" };
+    private string filter = "";
+    private string? sortCol;
+    private bool sortDesc;
+    private int pageSize = 200;
+    private string? lastInitialFilter;
+
+    protected override void OnParametersSet()
+    {
+        // Only apply the quick filter when the parent changes it, so typed filters survive re-renders.
+        if (InitialFilter is not null && InitialFilter != lastInitialFilter)
+        {
+            filter = InitialFilter;
+            lastInitialFilter = InitialFilter;
+        }
+    }
+
+    private IEnumerable<Col> VisibleColumns =>
+        Columns ?? Result?.Columns.Select(c => new Col(c)).ToList() ?? new List<Col>();
+
+    private IEnumerable<object?[]> Filtered
+    {
+        get
+        {
+            if (Result is null) return [];
+            IEnumerable<object?[]> rows = Result.Rows;
+            if (!string.IsNullOrWhiteSpace(filter))
+            {
+                var terms = filter.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                rows = rows.Where(r => terms.All(t => r.Any(v => Fmt.Cell(v).Contains(t, StringComparison.OrdinalIgnoreCase))));
+            }
+            if (sortCol is not null)
+            {
+                var i = Result.Index(sortCol);
+                if (i >= 0)
+                {
+                    var cmp = Comparer<object?>.Create(Fmt.Compare);
+                    rows = sortDesc ? rows.OrderByDescending(r => r[i], cmp) : rows.OrderBy(r => r[i], cmp);
+                }
+            }
+            return rows.ToList();
+        }
+    }
+
+    private void SortBy(string col)
+    {
+        if (sortCol == col) sortDesc = !sortDesc;
+        else { sortCol = col; sortDesc = false; }
+    }
+}

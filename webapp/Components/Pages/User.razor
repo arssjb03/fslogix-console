@@ -1,0 +1,61 @@
+@page "/user"
+@inject IPortalData Data
+@inject NavigationManager Nav
+
+<PageTitle>User lookup · FSLogix</PageTitle>
+<h1>User lookup</h1>
+
+<form class="search" @onsubmit="Search">
+    <input placeholder="sAMAccountName, UPN or SID" @bind="term" />
+    <button class="btn" type="submit">Search</button>
+</form>
+
+@if (detail is not null)
+{
+    <h2>Containers</h2>
+    <DataGrid Result="detail.Containers" EmptyText="No containers found for this user."
+              Columns="@([new Col("ContainerType", "Type"), new Col("Region"), new Col("SizeGB", "Size (GB)"), new Col("DaysIdle", "Days idle"),
+                          new Col("LastWrite", "Last write (UTC)"), new Col("Created", "Created (UTC)"), new Col("Owner"), new Col("Flags"),
+                          new Col("UserFolder", "Folder"), new Col("StorageAccount", "Storage"), new Col("Share")])" />
+
+    <h2>Attached now</h2>
+    <DataGrid Result="detail.Live" EmptyText="Not attached anywhere right now."
+              Columns="@([new Col("Health"), new Col("ContainerType", "Type"), new Col("Host", "VDA / host"), new Col("Broker"),
+                          new Col("SessionState", "State"), new Col("OpenTime", "Attached since (UTC)"), new Col("ClientIp", "VDA IP")])" />
+
+    <h2>Size trend (180 days)</h2>
+    @if (detail.SizeTrend.Rows.Count > 0)
+    {
+        <SizeChart Result="detail.SizeTrend" />
+    }
+    else
+    {
+        <p class="muted">No history yet.</p>
+    }
+
+    <h2>FSLogix events (7 days)</h2>
+    <DataGrid Result="detail.Events" EmptyText="No FSLogix events mention this user."
+              Columns="@([new Col("TimeGenerated", "Time (UTC)"), new Col("Computer"), new Col("Level"), new Col("EventID", "ID"), new Col("Message")])" />
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+    private string term = "";
+    private UserDetail? detail;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(Q) && Q != detail?.Term)
+        {
+            term = Q;
+            detail = null;
+            detail = await Data.GetUserAsync(Q);
+        }
+    }
+
+    private void Search()
+    {
+        if (!string.IsNullOrWhiteSpace(term))
+            Nav.NavigateTo($"/user?q={Uri.EscapeDataString(term.Trim())}");
+    }
+}

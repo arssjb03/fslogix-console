@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FSLogix Console</title>
+<meta name="claude:search" content="An internal admin portal for FSLogix profile and Office containers on Azure Files. Admins see live attached containers, containers at rest, a severity-ranked exceptions queue, per-user drill-down and collector health. Clean enterprise web app with a left navigation, KPI strip, line and bar charts and sortable, filterable tables. Similar to an operations console or monitoring dashboard.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1214);--side:light-dark(#f4f5f6,#151a1d);--ink:light-dark(#14161a,#e8eaec);--mut:light-dark(#5b6470,#9aa3ad);--line:light-dark(#e3e6e9,#262c31);--soft:light-dark(#f7f8f9,#181d21);--acc:light-dark(#0b5d63,#5cc2c9);--accbg:light-dark(#e3f1f2,#16302f);--hi:light-dark(#b42318,#f97066);--md:light-dark(#b54708,#fdb022);--lo:light-dark(#475467,#98a2b3);--ok:light-dark(#067647,#47cd89);--s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00b894,#00a888)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;overflow-x:clip}
+h1{font-size:clamp(24px,3vw,32px);line-height:1.15;margin:0 0 6px;font-weight:650;letter-spacing:-.01em}
+h2{font-size:16px;margin:0 0 12px;font-weight:600}
+small{display:block;color:var(--mut);font-size:13px}
+button,select,input,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px max(16px,2vw);border-bottom:1px solid var(--line);background:var(--bg)}
+.brand{font-weight:700;font-size:17px;display:flex;align-items:center;gap:10px;margin-right:auto}
+.brand svg{flex:none}
+.meta{display:flex;gap:14px;align-items:center;flex-wrap:wrap;color:var(--mut);font-size:13px}
+.pill{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12.5px;color:var(--mut)}
+.pill.demo{border-color:var(--md);color:var(--md)}
+label.reg{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mut)}
+select{min-height:40px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 10px;font-size:15px}
+</style>
+<header class="top">
+  <div class="brand"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="2" y="4" width="22" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><rect x="6" y="9" width="6" height="8" rx="1" fill="var(--acc)"/><path d="M15 10h6M15 13h6M15 16h4" stroke="currentColor" stroke-width="1.6"/></svg>FSLogix Console</div>
+  <label class="reg" for="reg">Region
+    <select id="reg"><option value="ALL">All regions</option><option value="EUS2">East US 2</option><option value="WEU">West Europe</option><option value="SEA">Southeast Asia</option></select>
+  </label>
+  <div class="meta"><span id="asof">Data as of –</span><span class="pill">Read-only · Phase 1</span><span class="pill demo" title="Collectors are not deployed yet; all figures are generated sample data">Sample data</span></div>
+</header>
+
+<style>
+.app{display:grid;grid-template-columns:216px minmax(0,1fr);min-height:calc(100% - 61px)}
+nav{background:var(--side);border-right:1px solid var(--line);padding:16px 10px;display:flex;flex-direction:column;gap:2px}
+nav a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:42px;padding:0 12px;border-radius:8px;color:var(--ink);text-decoration:none;font-weight:500;white-space:nowrap}
+nav a:hover{background:var(--line)}
+nav a[aria-current=page]{background:var(--accbg);color:var(--acc);font-weight:600}
+nav a b{font-size:12px;font-weight:600;color:#fff;background:var(--hi);border-radius:999px;padding:0 7px;line-height:20px}
+nav .foot{margin-top:auto;padding:12px;color:var(--mut);font-size:12.5px;line-height:1.45}
+main{padding:24px max(16px,2.4vw) 48px;max-width:1480px;width:100%}
+.view[hidden]{display:none}
+.sub{color:var(--mut);margin:0 0 20px;max-width:80ch}
+@media(max-width:900px){.top{position:static}.app{grid-template-columns:minmax(0,1fr)}nav{flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:6px 10px;position:sticky;top:0;z-index:15}nav a{flex:none}nav .foot{display:none}}
+</style>
+<div class="app">
+<nav aria-label="Sections">
+  <a href="#overview">Overview</a>
+  <a href="#live">Live sessions</a>
+  <a href="#containers">Containers at rest</a>
+  <a href="#exceptions">Exceptions <b id="nav-hi"></b></a>
+  <a href="#users">User lookup</a>
+  <a href="#health">Data health</a>
+  <div class="foot">Sources: FslxAgent via AMA, fn-reconcile (15 min), fn-inventory (daily), fn-identity (daily).<br>Times are shown in your local time.</div>
+</nav>
+<main>
+
+<style>
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:0 0 24px}
+@media(min-width:1320px){#ov-kpis{grid-template-columns:repeat(8,minmax(0,1fr))}#hl-kpis{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(min-width:601px) and (max-width:1319px){#hl-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){.kpis,#hl-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{padding:14px 16px;background:var(--bg)}
+.kpi span{display:block;font-size:13px;color:var(--mut)}
+.kpi strong{display:block;font-size:clamp(22px,1.9vw,28px);white-space:nowrap;font-weight:650;line-height:1.2;margin:2px 0}
+.kpi.alert strong{color:var(--hi)}
+.row2{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:28px;margin-bottom:28px}
+.row2.even{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:1100px){.row2,.row2.even{grid-template-columns:minmax(0,1fr)}}
+.panel h2 small{display:inline;margin-left:6px;font-weight:400}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--mut);margin:-4px 0 6px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.chart{position:relative;width:100%}
+.chart svg{display:block;overflow:visible}
+.chart text{fill:var(--mut);font-size:12px}
+.tip{position:absolute;pointer-events:none;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;box-shadow:0 4px 16px rgb(0 0 0/.12);white-space:nowrap;z-index:5}
+.tip i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.bars{display:grid;gap:6px}
+.bar{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13.5px}
+.bar .bt{height:14px;background:var(--soft);border-radius:0 4px 4px 0}
+.bar .bt i{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--acc)}
+.bar .bv{text-align:right;font-weight:600}
+.bar .bl{display:flex;gap:8px;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar .tgt{position:relative}
+</style>
+<section class="view" id="v-overview">
+  <h1 id="ov-title">Loading…</h1>
+  <p class="sub" id="ov-sub"></p>
+  <div class="kpis" id="ov-kpis"></div>
+  <div class="row2">
+    <div class="panel"><h2>Attached containers, last 24 hours <small>Profile + ODFC, 15-min samples</small></h2><div class="legend" id="ov-leg"></div><div class="chart" id="ov-trend"></div></div>
+    <div class="panel"><h2>Open exceptions by class</h2><div class="bars" id="ov-exc"></div></div>
+  </div>
+  <div class="row2 even">
+    <div class="panel"><h2>By region</h2><div class="grid" id="g-region"></div></div>
+    <div class="panel"><h2>Largest containers</h2><div class="grid" id="g-top"></div></div>
+  </div>
+</section>
+
+<style>
+.grid .tb{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.grid input[type=search]{min-height:40px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--bg);width:min(280px,100%);font-size:16px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{min-height:34px;border:1px solid var(--line);border-radius:999px;background:var(--bg);padding:0 12px;cursor:pointer;font-size:13px;white-space:nowrap}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip em{font-style:normal;opacity:.7;margin-left:4px}
+.cnt{color:var(--mut);font-size:13px;margin-left:auto}
+.btn{min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 12px;cursor:pointer;font-size:13px;font-weight:500}
+.btn:hover{background:var(--soft)}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th{text-align:left;font-weight:600;color:var(--mut);font-size:12.5px;border-bottom:1px solid var(--line);padding:0;white-space:nowrap;background:var(--bg)}
+th button{all:unset;cursor:pointer;display:block;padding:8px 10px}
+th button:focus-visible{outline:2px solid var(--acc)}
+th[aria-sort] button::after{content:" ↓"}th[aria-sort=ascending] button::after{content:" ↑"}
+td{border-bottom:1px solid var(--line);padding:8px 10px;vertical-align:top;white-space:nowrap}
+td small{font-size:12px}
+td.n,th.n{text-align:right}th.n button{text-align:right}
+tbody tr.click{cursor:pointer}tbody tr.click:hover{background:var(--soft)}
+.pg{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:8px;font-size:13px;color:var(--mut)}
+.empty{padding:20px 10px;color:var(--mut)}
+.sv{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:13px}
+.sv::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.sv.High{color:var(--hi)}.sv.High::before{border-radius:1px;transform:rotate(45deg)}
+.sv.Medium{color:var(--md)}.sv.Low{color:var(--lo)}.sv.Low::before{background:none;border:2px solid currentColor;width:6px;height:6px}
+.hl{display:inline-flex;align-items:center;gap:6px;font-weight:500}
+.hl::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.hl.w{color:var(--md)}.hl.w::before{background:var(--md)}.hl.h{color:var(--hi)}.hl.h::before{background:var(--hi);border-radius:1px;transform:rotate(45deg)}
+.fb{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.fb span{width:52px;height:6px;background:var(--soft);border-radius:3px;overflow:hidden}
+.fb i{display:block;height:100%;background:var(--acc)}
+.fb.low i{background:var(--hi)}.fb.low{color:var(--hi);font-weight:600}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:12px;margin-right:4px;color:var(--mut)}
+.tag.r{border-color:var(--hi);color:var(--hi)}.tag.a{border-color:var(--md);color:var(--md)}
+</style>
+<section class="view" id="v-live" hidden>
+  <h1 id="lv-title">Live sessions</h1>
+  <p class="sub">One row per attached container, from the latest complete agent snapshot of each host (last 15 minutes). Health joins the latest storage reconciliation. Profile load is FSLogix's own <code>loadProfile time</code> for the sign-in, read from the Profile log on the host. Select a row to open the user.</p>
+  <div class="panel" style="margin-bottom:24px"><h2>Profile load time by catalog / host pool <small>sessions signed in now · bar is the 95th percentile, label is median / p95</small></h2><div class="bars" id="lv-load"></div></div>
+  <div class="grid" id="g-live"></div>
+  <h2 style="margin-top:32px">Sessions without a profile container</h2>
+  <p class="sub">Sessions where the agent found no attached FSLogix container. Users usually have a temporary or local profile.</p>
+  <div class="grid" id="g-nocont"></div>
+</section>
+
+<section class="view" id="v-containers" hidden>
+  <h1 id="ct-title">Containers at rest</h1>
+  <p class="sub">Every Profile and ODFC container on the Azure Files shares, from the daily inventory. Size is the VHDX file size on the share (allocated), not the data inside it.</p>
+  <div class="row2 even">
+    <div class="panel"><h2>Size distribution <small>containers per size band</small></h2><div class="bars" id="ct-hist"></div></div>
+    <div class="panel"><h2>Share usage</h2><div class="grid" id="g-shares"></div></div>
+  </div>
+  <div class="grid" id="g-cont"></div>
+</section>
+
+<section class="view" id="v-exceptions" hidden>
+  <h1 id="ex-title">Exceptions</h1>
+  <p class="sub">Work queue ordered by severity, then age. Storage-side lock classes are raised only after two consecutive reconcile runs and only when the region's agent coverage gate passes. Select a row for evidence and the runbook.</p>
+  <div class="grid" id="g-exc"></div>
+</section>
+
+<style>
+.uhead{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-bottom:20px}
+.uhead input{min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;font-size:16px;width:min(360px,100%);background:var(--bg)}
+.quick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--mut)}
+.idc{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:24px}
+.idc div{padding:12px 16px 12px 0}
+.idc span{display:block;font-size:12.5px;color:var(--mut)}
+.idc b{font-weight:600;overflow-wrap:anywhere}
+.ublk{margin-bottom:28px}
+</style>
+<section class="view" id="v-users" hidden>
+  <div class="uhead">
+    <div><label for="uq" style="display:block;font-size:13px;color:var(--mut);margin-bottom:4px">Find a user by name, sAMAccountName, UPN or SID</label>
+    <input id="uq" type="search" list="ulist" autocomplete="off" placeholder="e.g. jdoe"><datalist id="ulist"></datalist></div>
+    <div class="quick" id="uquick"></div>
+  </div>
+  <div id="ubody"></div>
+</section>
+
+<section class="view" id="v-health" hidden>
+  <h1 id="hl-title">Data health</h1>
+  <p class="sub">How complete and fresh the data behind this portal is. When a region's gate is suppressed, new orphaned-lock exceptions are held back so a pipeline delay cannot show up as false orphans.</p>
+  <div class="kpis" id="hl-kpis"></div>
+  <div class="row2 even">
+    <div class="panel"><h2>Agent coverage by catalog / host pool <small>target 98%</small></h2><div class="bars" id="hl-cov"></div></div>
+    <div class="panel"><h2>Hosts with no agent data</h2><div class="grid" id="g-missing"></div></div>
+  </div>
+  <div class="panel" style="margin-bottom:28px"><h2>Storage reconcile runs, latest per share</h2><div class="grid" id="g-runs"></div></div>
+  <div class="panel" style="margin-bottom:28px"><h2>Collector schedule</h2><div class="grid" id="g-sched"></div></div>
+  <details style="border-top:1px solid var(--line);padding-top:16px">
+    <summary style="cursor:pointer;font-weight:600;min-height:32px">Load your own data</summary>
+    <p class="sub" style="margin-top:8px">Paste a JSON export of KQL results to replace the sample data in this page. Accepted keys: <code>containers</code> (user, sam, domain, sid, type, region, account, share, relPath, sizeGB, lastWrite, owner, vhdCount) and <code>live</code> (user, sam, domain, sid, type, host, ip, broker, pool, region, state, logon, attach, sizeGB, volGB, health, asOf, loadMs). Times as ISO strings.</p>
+    <textarea id="paste" rows="6" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:10px;font:13px ui-monospace,Consolas,monospace;background:var(--bg)"></textarea>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:8px"><button class="btn" id="pasteGo" type="button">Load data</button><span id="pasteMsg" style="font-size:13px;color:var(--mut)"></span></div>
+  </details>
+</section>
+
+</main>
+</div>
+
+<style>
+.dr{position:fixed;inset:0;z-index:50;display:flex;justify-content:flex-end;background:rgb(0 0 0/.28)}
+.dr[hidden]{display:none}
+.dr>div{width:min(560px,100%);height:100%;overflow-y:auto;background:var(--bg);border-left:1px solid var(--line);padding:22px 24px 40px}
+.dr h2{font-size:20px;margin:6px 0 4px}
+.dr dl{display:grid;grid-template-columns:minmax(0,150px) minmax(0,1fr);gap:6px 14px;font-size:13.5px;margin:18px 0}
+.dr dt{color:var(--mut)}.dr dd{margin:0;overflow-wrap:anywhere}
+.dr ol{padding-left:20px;margin:6px 0 18px}.dr li{margin-bottom:6px}
+.dr pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12.5px;overflow-x:auto;margin:6px 0}
+.dr .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+.note{font-size:13px;color:var(--mut);border-left:3px solid var(--line);padding-left:10px;margin:14px 0}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:13.5px;z-index:60}
+.toast[hidden]{display:none}
+</style>
+<div class="dr" id="drawer" hidden><div role="dialog" aria-modal="true" aria-labelledby="dr-t" id="dr-body"></div></div>
+<div class="toast" id="toast" hidden></div>
+<textarea id="cliphold" aria-hidden="true" style="position:fixed;left:-9999px;top:0"></textarea>
+
+<script>
+{
+// ---------- utilities ----------
+const mk=s=>()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+let R=mk(20261213);
+const ri=(a,b)=>a+Math.floor(R()*(b-a+1)), pick=a=>a[Math.floor(R()*a.length)];
+const nrm=()=>Math.sqrt(-2*Math.log(R()||1e-9))*Math.cos(2*Math.PI*R());
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(R()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+const NOW=Date.now(),MIN=6e4,H=36e5,D=864e5;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nf=new Intl.NumberFormat();const N=x=>nf.format(x);
+const tf=new Intl.DateTimeFormat(undefined,{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:false});
+const hf=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',hour12:false});
+const df=new Intl.DateTimeFormat(undefined,{day:'2-digit',month:'short',year:'numeric'}),dmf=new Intl.DateTimeFormat(undefined,{day:'2-digit',month:'short'});
+const fT=t=>tf.format(t),fHM=t=>hf.format(t),fD=t=>df.format(t);
+const fDur=ms=>{const m=Math.max(0,Math.round(ms/MIN));if(m<60)return m+' min';const h=Math.floor(m/60);return h<48?h+' h '+String(m%60).padStart(2,'0')+' m':Math.floor(h/24)+' days'};
+const SLOW=30000,fS=ms=>ms==null?'–':(ms/1000).toFixed(1)+' s';
+const pct=(a,q)=>{if(!a.length)return null;const b=[...a].sort((x,y)=>x-y);return b[Math.min(b.length-1,Math.floor(q*(b.length-1)+.5))]};
+const GB=x=>(+x).toFixed(1)+' GB',TB=x=>(x/1024).toFixed(2)+' TB';
+const $=id=>document.getElementById(id);
+
+// ---------- demo data ----------
+const REG=[
+ {id:'EUS2',name:'East US 2',dom:'AMER',sa:'stfslxeus201',users:420,c:18,sid:'S-1-5-21-1844020731-3390125526-2104411397',
+  pools:[{n:'CAT-EUS2-MS-STD',b:'Citrix',pre:'VDA-EU2-',ip:'10.10.',w:.8,img:'w2025-ms-2026.12.1'},{n:'hp-eus2-ms-dev',b:'AVD',pre:'avd-eus2-dev-',ip:'10.11.',w:.2,img:'w11-ms-2026.12.1'}]},
+ {id:'WEU',name:'West Europe',dom:'EMEA',sa:'stfslxweu01',users:480,c:11.5,sid:'S-1-5-21-2210557143-1062983352-3017758271',
+  pools:[{n:'CAT-WEU-MS-STD',b:'Citrix',pre:'VDA-WE-',ip:'10.20.',w:.55,img:'w2025-ms-2026.12.1'},{n:'CAT-WEU-MS-FIN',b:'Citrix',pre:'VDA-WEF-',ip:'10.21.',w:.2,img:'w2025-ms-2026.12.1'},{n:'hp-weu-ms-std',b:'AVD',pre:'avd-weu-ms-',ip:'10.22.',w:.25,img:'w11-ms-2026.12.1'}]},
+ {id:'SEA',name:'Southeast Asia',dom:'APAC',sa:'stfslxsea01',users:260,c:5,sid:'S-1-5-21-3017129044-2884410935-1193300624',
+  pools:[{n:'CAT-SEA-MS-STD',b:'Citrix',pre:'VDA-SEA-',ip:'10.30.',w:.7,img:'w2025-ms-2026.12.1'},{n:'hp-sea-ms-std',b:'AVD',pre:'avd-sea-ms-',ip:'10.31.',w:.3,img:'w11-ms-2026.12.1'}]}];
+const RG=Object.fromEntries(REG.map(g=>[g.id,g]));
+const curve=(g,t)=>{const h=(t/H)%24;let d=Math.abs(h-g.c);d=Math.min(d,24-d);return .05+.72*Math.exp(-((d/3.8)**4))};
+const FN=['Aarav','Priya','Liam','Emma','Noah','Olivia','Lucas','Sofia','Mateo','Chloe','Arjun','Mei','Hannah','Jonas','Elena','Marco','Sara','David','Anika','Tom','Lea','Ravi','Yuki','Wei','Ines','Pablo','Nora','Omar','Julia','Felix','Grace','Ethan','Maya','Lars','Ana','Kenji','Isla','Leo','Zara','Hugo','Divya','Sean','Fatima','Bram','Aditi','Karl','Lina','Rahul'];
+const LN=['Sharma','Nair','Jansen','Muller','Rossi','Garcia','Smith','Tan','Lim','Dubois','Kowalski','Novak','Iyer','Brown','Silva','Fischer','Costa','Martin','Lee','Wong','Patel','Clark','Moreau','Berg','Ortiz','Hughes','Kumar','Reyes','Weber','Nguyen','Bauer','Ali','Evans','Sato','Hansen','Lopez','Chen','Rao','Visser','Romano'];
+
+const C={users:[],containers:[],live:[],nocont:[],exc:[],hosts:[],missing:[],runs:[],series:null,events24:0};
+let HOSTS={};
+function gen(){
+ const seen=new Set();
+ REG.forEach(g=>{for(let i=0;i<g.users;i++){const f=pick(FN),l=pick(LN),b=(f[0]+l).toLowerCase();let k=b,j=2;while(seen.has(k))k=b+j++;seen.add(k);
+  const r=R(),owner=r<.025?'Disabled':r<.035?'Not found':(g.id==='SEA'&&r<.05)?'Unknown':'Enabled';
+  C.users.push({sam:k,display:f+' '+l,domain:g.dom,upn:k+'@corp.example',sid:g.sid+'-'+(21000+C.users.length*3+ri(0,2)),region:g.id,owner,odfc:R()<.88})}});
+ // sessions
+ const sess=[];
+ REG.forEach(g=>{g.pools.forEach(p=>{p.hosts=[];p.off=ri(10,60)});
+  const pool=shuffle(C.users.filter(u=>u.region===g.id&&(u.owner==='Enabled'||u.owner==='Unknown')));
+  const n=Math.round(g.users*curve(g,NOW));
+  pool.slice(0,n).forEach(u=>{let x=R(),p=g.pools[0];for(const q of g.pools){if(x<q.w){p=q;break}x-=q.w}
+   let h=p.hosts[p.hosts.length-1];if(!h||h.n>=h.cap)h=newHost(p,g);h.n++;
+   u.live=true;const ld=R()<.03?ri(31,95)*1000:Math.round(Math.min(29500,Math.exp(Math.log(6800)+.42*nrm())*(p.b==='AVD'?1.12:1)));sess.push({u,h,p,g,logon:NOW-ri(8,560)*MIN,state:R()<.86?'Active':'Disconnected',load:ld})})});
+ // containers
+ C.users.forEach(u=>{const g=RG[u.region];const idle=u.live?R()*.02:R()<.7?R()*6:R()<.73?7+R()*53:91+R()*330;
+  const add=(type,share,mu)=>{let sz=Math.exp(mu+.5*nrm());if(type==='Profile'&&R()<.012)sz=25+R()*11;sz=Math.min(38,Math.max(.25,sz));
+   const c={user:u.display,sam:u.sam,domain:u.domain,sid:u.sid,type,region:u.region,account:g.sa,share,relPath:(u.sid+'_'+u.sam+'/'+type+'_'+u.sam+'.vhdx').toLowerCase(),sizeGB:+sz.toFixed(2),lastWrite:NOW-idle*D,owner:u.owner,vhdCount:R()<.006?2:1};
+   C.containers.push(c);(u.cont=u.cont||{})[type]=c};
+  add('Profile','profiles',1.75);if(u.odfc)add('ODFC','odfc',1.35)});
+ // live rows
+ sess.forEach(s=>{['Profile','ODFC'].forEach(t=>{const c=s.u.cont[t];if(!c)return;
+  const free=+Math.max(.6,(30-c.sizeGB)/30*100).toFixed(1);
+  C.live.push({user:s.u.display,sam:s.u.sam,domain:s.u.domain,sid:s.u.sid,type:t,host:s.h.name,ip:s.h.ip,broker:s.p.b,pool:s.p.n,region:s.g.id,state:s.state,logon:s.logon,attach:s.logon+ri(3,12)*1000+(t==='ODFC'?2000:0),sizeGB:c.sizeGB,volGB:30,freePct:free,health:free<10?'Low free space':t==='Profile'&&s.load>SLOW?'Slow profile load':'OK',asOf:s.h.asOf,loadMs:t==='Profile'?s.load:null})})});
+ // missing / silent hosts
+ const silent=[];
+ [['WEU',0,'Heartbeat stale'],['EUS2',0,'Heartbeat stale'],['WEU',2,'Heartbeat stale'],['EUS2',0,'Never reported']].forEach(([r,pi,why])=>{const g=RG[r],p=g.pools[pi],h=newHost(p,g,true);
+  h.why=why;h.lastHb=why==='Never reported'?null:NOW-ri(38,95)*MIN;h.img=why==='Never reported'?(p.b==='AVD'?'w11-ms-2026.10.2':'w2025-ms-2026.10.2'):p.img;C.missing.push(h);if(why!=='Never reported')silent.push(h)});
+ // exceptions
+ const X=(cls,o)=>C.exc.push({id:'EX-'+(1001+C.exc.length),sev:CLS[cls].s,cls,first:NOW-ri(20,200)*MIN,consecutive:ri(2,9),gate:'Pass',...o});
+ const idle=C.users.filter(u=>!u.live&&u.owner==='Enabled');shuffle(idle);
+ const touch=(u,t)=>Object.values(u.cont).forEach(c=>c.lastWrite=t);
+ const relp=u=>{const c=u.cont.Profile;return c.account+'/'+c.share+'/'+c.relPath};
+ const liveHosts=Object.values(HOSTS).filter(h=>!h.ghost);
+ const others=(g,ex)=>liveHosts.filter(h=>h.region===g&&h!==ex);
+ [0,1].forEach(i=>{const u=idle.find(x=>x.region===silent[i].region&&!x.used);u.used=1;touch(u,silent[i].lastHb-ri(5,40)*MIN);const nh=pick(others(u.region));
+  const lt=NOW-ri(8,25)*MIN;C.nocont.push({user:u.display,sam:u.sam,domain:u.domain,sid:u.sid,host:nh.name,broker:nh.broker,pool:nh.pool,region:u.region,state:'Active',logon:lt,reason:'Attach failed: VHD in use (sharing violation)',asOf:nh.asOf});
+  X('BLOCKING',{user:u.display,sam:u.sam,sid:u.sid,region:u.region,target:silent[i].name,first:lt,consecutive:ri(3,5),rel:relp(u),
+   ev:{'Container':relp(u),'Lock held by':silent[i].name+' ('+silent[i].ip+')','Holder heartbeat age':fDur(NOW-silent[i].lastHb),'Open handles':2,'Oldest handle opened':fT(silent[i].lastHb-ri(60,300)*MIN),'Failed logon on':nh.name,'FSLogix error':'Attach failed: VHD in use (sharing violation), 3 retries'}})});
+ {const u=idle.find(x=>x.region===silent[2].region&&!x.used);u.used=1;touch(u,silent[2].lastHb-ri(5,40)*MIN);X('ORPHAN_HOST_SILENT',{user:u.display,sam:u.sam,sid:u.sid,region:u.region,target:silent[2].name,rel:relp(u),ev:{'Container':relp(u),'Handle IPs':silent[2].ip,'IP owner':silent[2].name,'Owner heartbeat age':fDur(NOW-silent[2].lastHb),'VM power state':'Running','Open handles':2}})}
+ sess.filter(s=>s.u.cont.Profile).slice(3,5).forEach(s=>{const o=pick(others(s.g.id,s.h));const row=C.live.find(r=>r.sam===s.u.sam&&r.type==='Profile');row.health='Lock on other host';
+  X('LOCK_OTHER_HOST',{user:s.u.display,sam:s.u.sam,sid:s.u.sid,region:s.g.id,target:s.h.name,rel:relp(s.u),ev:{'Container':relp(s.u),'Claimed by':s.h.name+' (current session)','Handle from':o.ip+' → '+o.name,'Handle opened':fT(s.logon-ri(2,20)*H),'Likely cause':'Disconnected session left on '+o.name}})});
+ {const u=idle.find(x=>!x.used);u.used=1;touch(u,NOW-ri(60,240)*MIN);const h=pick(liveHosts.filter(x=>x.region===u.region));X('ORPHAN_ON_LIVE_HOST',{user:u.display,sam:u.sam,sid:u.sid,region:u.region,target:h.name,rel:relp(u),ev:{'Container':relp(u),'Handle IPs':h.ip,'IP owner':h.name+' (reporting, does not claim path)','Handle age':fDur(ri(40,300)*MIN),'Open handles':1}})}
+ [0,1,2].forEach(()=>{const u=idle.find(x=>!x.used);u.used=1;touch(u,NOW-ri(6,28)*H);const ip=RG[u.region].pools[0].ip+ri(1,8)+'.'+ri(10,250);X('ORPHAN_HOST_GONE',{user:u.display,sam:u.sam,sid:u.sid,region:u.region,target:ip,rel:relp(u),ev:{'Container':relp(u),'Handle IPs':ip,'IP owner':'Unknown in last 24 h (VM deleted or IP reused)','Handle opened':fT(NOW-ri(5,30)*H),'Open handles':2}})});
+ C.missing.filter(h=>h.why==='Never reported').forEach(h=>{const u=idle.find(x=>x.region===h.region&&!x.used);u.used=1;touch(u,NOW-ri(30,300)*MIN);X('UNVERIFIED',{user:u.display,sam:u.sam,sid:u.sid,region:u.region,target:h.name,rel:relp(u),ev:{'Container':relp(u),'Handle from':h.ip+' → '+h.name,'Host image':h.img,'Agent heartbeat':'Never'}})});
+ sess.slice(9,11).forEach(s=>X('CLAIM_NO_HANDLE',{sev:'Low',user:s.u.display,sam:s.u.sam,sid:s.u.sid,region:s.g.id,target:s.h.name,rel:relp(s.u),ev:{'Container':relp(s.u),'Claimed by':s.h.name,'Handles on share':0,'Agent source':'disk+registry'}}));
+ [0,1,2,3].forEach(i=>{const u=idle.find(x=>!x.used);u.used=1;touch(u,NOW-ri(1,9)*D);const g=RG[u.region],p=pick(g.pools),h=pick(p.hosts.length?p.hosts:liveHosts);
+  const why=['No FSLogix session state for SID; user may be in the exclude group','Local profile in use; FSLogix service not running','Temporary profile; VHD locations unreachable','No FSLogix session state for SID; user may be in the exclude group'][i];
+  C.nocont.push({user:u.display,sam:u.sam,domain:u.domain,sid:u.sid,host:h.name,broker:h.broker,pool:h.pool,region:u.region,state:'Active',logon:NOW-ri(15,240)*MIN,reason:why,asOf:h.asOf});
+  X('NO_CONTAINER',{user:u.display,sam:u.sam,sid:u.sid,region:u.region,target:h.name,ev:{'Host':h.name,'Reason':why,'Session state':'Active'}})});
+ C.events24=7;
+ sess.slice(20,26).forEach(s=>{const n=ri(1,3);C.events24+=n;X('FSLX_ERROR',{user:s.u.display,sam:s.u.sam,sid:s.u.sid,region:s.g.id,target:s.h.name,consecutive:'–',first:s.logon,ev:{'Host':s.h.name,'Errors in 24 h':n,'Last error':'Attach retry: network path not found','Outcome':'Attached on retry '+(n+1)}})});
+ C.live.filter(r=>r.loadMs>SLOW).forEach(r=>X('SLOW_LOAD',{user:r.user,sam:r.sam,sid:r.sid,region:r.region,target:r.host,consecutive:'–',first:r.logon,ev:{'Host':r.host,'Catalog / host pool':r.pool,'Profile load time':fS(r.loadMs),'Threshold':fS(SLOW),'Container size':GB(r.sizeGB),'Signed in':fT(r.logon)}}));
+ C.live.filter(r=>r.health==='Low free space').forEach(r=>X('LOW_FREE',{user:r.user,sam:r.sam,sid:r.sid,region:r.region,target:r.host,consecutive:'–',first:r.attach,ev:{'Container type':r.type,'Free inside VHDX':r.freePct+'%','Volume size':r.volGB+' GB','Used':GB(r.sizeGB)}}));
+ silent.forEach(h=>X('COVERAGE',{user:'–',sam:'',sid:'',region:h.region,target:h.name,consecutive:'–',first:h.lastHb+15*MIN,ev:{'Host':h.name,'Pool':h.pool,'Last agent heartbeat':fT(h.lastHb),'VM power state':'Running','AMA heartbeat':h===silent[2]?'Present (agent broken)':'Missing (VM hung)'}}));
+ C.containers.forEach(c=>{const base={user:c.user,sam:c.sam,sid:c.sid,region:c.region,target:c.account+'/'+c.share+'/'+c.relPath,rel:c.account+'/'+c.share+'/'+c.relPath,consecutive:'–',gate:'n/a'};
+  const ev={'Container':base.target,'Size':GB(c.sizeGB),'Last write':fD(c.lastWrite),'Owner':c.owner};
+  if(c.owner==='Disabled')X('OWNER_DISABLED',{...base,first:NOW-ri(2,40)*D,ev});
+  if(c.owner==='Not found')X('OWNER_NOT_FOUND',{...base,first:NOW-ri(2,40)*D,ev});
+  if(c.sizeGB>25)X('OVERSIZED',{...base,first:NOW-ri(1,20)*D,ev});
+  if(c.vhdCount>1)X('DUPLICATE',{...base,first:NOW-ri(1,20)*D,ev:{...ev,'VHD files':c.vhdCount}});
+  if(NOW-c.lastWrite>90*D)X('STALE',{...base,first:c.lastWrite+90*D,ev:{...ev,'Idle':Math.floor((NOW-c.lastWrite)/D)+' days'}})});
+ // reconcile runs
+ REG.forEach(g=>['profiles','odfc'].forEach(sh=>{const att=C.live.filter(r=>r.region===g.id&&(r.type==='Profile')===(sh==='profiles')).length;const handles=att*2+ri(2,12);
+  C.runs.push({region:g.id,account:g.sa,share:sh,last:NOW-ri(1,13)*MIN,handles,locked:att+ri(1,6),pages:Math.max(1,Math.ceil(handles/2000)),dur:1800+handles*ri(5,9),throttled:g.id==='WEU'&&sh==='profiles'?2:0,status:'ok'})}));
+ // series
+ const pts=96,ser={};REG.forEach(g=>{const cur=C.live.filter(r=>r.region===g.id).length,cps=cur/Math.max(1,g.users*curve(g,NOW));
+  ser[g.id]=Array.from({length:pts+1},(_,i)=>{const t=NOW-(pts-i)*15*MIN;return i===pts?cur:Math.max(0,Math.round(g.users*curve(g,t)*cps*(1+.035*nrm())))})});
+ C.series={x:Array.from({length:pts+1},(_,i)=>NOW-(pts-i)*15*MIN),v:ser};
+}
+function newHost(p,g,ghost){const i=p.hosts.length+1+p.off+(ghost?40:0);
+ const name=p.b==='AVD'?p.pre+String(i).padStart(3,'0'):p.pre+String(i).padStart(4,'0');
+ const h={name,ip:p.ip+ri(1,8)+'.'+ri(10,250),boot:NOW-ri(3,16)*H,asOf:NOW-ri(0,4)*MIN-ri(0,59)*1000,n:0,cap:ri(5,8),broker:p.b,pool:p.n,region:g.id,img:p.img,ghost:!!ghost};
+ if(!ghost)p.hosts.push(h);HOSTS[name]=h;return h}
+
+const CLS={
+ BLOCKING:{l:'Blocking lock',s:'High',src:'rec',rb:["Confirm the user's new logon failed with a VHD-in-use error on the second host (Events below).","Restart the silent host that holds the lock from Citrix Studio or the AVD host pool. A restart releases the SMB handles.","If the host does not return within 10 minutes, raise a P2 for the storage team to close the handle. Phase 2 will do this from the portal.","Ask the user to sign in again and confirm the container attaches."]},
+ LOCK_OTHER_HOST:{l:'Lock on other host',s:'High',src:'rec',rb:["The user is signed in on the claim host, but a handle from another host is still open.","Look for a disconnected session for the user on the other host and log it off from the broker.","Check again after the next reconcile run (15 min)."]},
+ ORPHAN_HOST_SILENT:{l:'Orphaned lock, host silent',s:'High',src:'rec',rb:["Check the AMA Heartbeat table for the host. Missing means the VM is hung; present means the agent is broken.","Hung VM: restart it through the broker. Broken agent: check the FslxAgent scheduled task and its log on the host."]},
+ ORPHAN_ON_LIVE_HOST:{l:'Orphaned lock, live host',s:'High',src:'rec',rb:["The host is reporting, but no session on it claims this container.","Check the FSLogix log on the host for a failed detach.","Drain the host and restart it outside business hours."]},
+ ORPHAN_HOST_GONE:{l:'Orphaned lock, host gone',s:'High',src:'rec',rb:["The VM that opened the handle no longer exists (deleted, or its IP was reused).","Raise a ticket for the storage team to close the handle. Phase 2 adds this as a portal action."]},
+ NO_CONTAINER:{l:'Session without container',s:'Medium',src:'agent',rb:["Check the FSLogix log on the host for the user's SID.","Confirm the user is not in an FSLogix exclude group.","If the user has a temporary profile, log the session off and ask the user to sign in again."]},
+ FSLX_ERROR:{l:'FSLogix attach error',s:'Medium',src:'event',rb:["Review the error events for the user and host.","Repeated network errors point to SMB or private endpoint reachability from that host; check other users on the same host."]},
+ SLOW_LOAD:{l:'Slow profile load',s:'Medium',src:'load',rb:["FSLogix took longer than 30 seconds to load the profile at sign-in (loadProfile time in the FSLogix Profile log).","Check whether other users on the same host or pool were slow at the same time. If so, look at host CPU during the sign-in peak and SMB latency to the share.","If only this user is slow, check the container size and the Profile log for retries or warnings during the load."]},
+ LOW_FREE:{l:'Low free space in VHDX',s:'Medium',src:'agent',rb:["Free space inside the container is below 10%.","Check the largest folders (Teams cache, OneDrive, OST) with the user.","Raise the size limit only if it meets the profile standard; otherwise clean up and let compaction run at logoff."]},
+ UNVERIFIED:{l:'Lock from host without agent',s:'Medium',src:'rec',rb:["The host is running but has never sent an agent heartbeat (old image).","Move the catalog or host pool to the current image. Until then this lock is checked from storage only."]},
+ COVERAGE:{l:'No agent data from host',s:'Medium',src:'hb',rb:["The VM is running in Azure but has sent no agent heartbeat in 15 minutes.","Check the FslxAgent scheduled task, the AMA extension and the DCR association on the host."]},
+ CLAIM_NO_HANDLE:{l:'Claim without handle',s:'Low',src:'rec',rb:["The agent reports an attached container but storage shows no handle for that path.","Usually a path normalisation or partial-listing issue. Log a defect with the path and host."]},
+ OWNER_DISABLED:{l:'Owner disabled',s:'Low',src:'inv',rb:["Confirm leaver status, then archive the container under the retention policy."]},
+ OWNER_NOT_FOUND:{l:'Owner not found',s:'Low',src:'inv',rb:["The SID is not in Entra ID. Check whether it belongs to a domain that does not sync before treating the container as orphaned."]},
+ OVERSIZED:{l:'Oversized container',s:'Low',src:'inv',rb:["The VHDX file is above 25 GB on the share. Review content with the user and allow compaction to run."]},
+ DUPLICATE:{l:'Duplicate VHD',s:'Low',src:'inv',rb:["More than one VHD(X) in the user's folder. Confirm which file FSLogix uses and archive the other."]},
+ STALE:{l:'Stale container',s:'Low',src:'inv',rb:["No write for more than 90 days. Confirm with the owner's manager, then archive."]}};
+const SEVN={High:0,Medium:1,Low:2};
+
+function kql(e){const q=s=>'"'+String(s).replace(/"/g,'\\"')+'"';const rel=(e.rel||'').split('/').slice(2).join('/');
+ switch(CLS[e.cls].src){
+  case 'rec':return `FSLx_Reconcile_CL\n| where TimeGenerated > ago(2h)\n| where RelPath == ${q(rel)}\n| summarize arg_max(TimeGenerated, *) by RelPath`;
+  case 'inv':return `FSLx_Inventory_CL\n| where TimeGenerated > ago(3d)\n| where RelPath == ${q(rel)}\n| summarize arg_max(TimeGenerated, *) by RelPath`;
+  case 'event':return `Event\n| where TimeGenerated > ago(24h)\n| where EventLog startswith "Microsoft-FSLogix"\n| where Computer startswith ${q(e.target)}\n| where RenderedDescription has ${q(e.sid)}`;
+  case 'load':return `FSLx_AgentContainer_CL\n| where TimeGenerated > ago(24h)\n| where UserSid == ${q(e.sid)} and ContainerType == "Profile"\n| where isnotnull(LoadProfileMs)\n| summarize arg_max(TimeGenerated, *) by Computer, WinSessionId\n| project Computer, LogonTime, LoadProfileMs, LoadProfileEnd`;
+  case 'hb':return `FSLx_AgentHeartbeat_CL\n| where Computer startswith ${q(e.target)}\n| summarize LastHb = max(TimeGenerated)\n| join (Heartbeat | where Computer startswith ${q(e.target)} | summarize LastAma = max(TimeGenerated)) on $left.LastHb == $left.LastHb`;
+  default:return `FSLx_AgentContainer_CL\n| where TimeGenerated > ago(15m)\n| where UserSid == ${q(e.sid)}\n| summarize arg_max(TimeGenerated, *) by Computer, WinSessionId, RelPath`}}
+
+// ---------- state ----------
+const S={reg:'ALL',user:null};
+const inR=r=>S.reg==='ALL'||r.region===S.reg;
+const flags=c=>{const f=[];const idle=(NOW-c.lastWrite)/D;if(idle>90)f.push(['Stale','a']);if(c.sizeGB>25)f.push(['Oversized','a']);if(c.owner==='Disabled')f.push(['Owner disabled','r']);if(c.owner==='Not found')f.push(['Owner not found','r']);if(c.vhdCount>1)f.push(['Duplicate','a']);return f};
+const flagHtml=c=>flags(c).map(([t,k])=>`<span class="tag ${k}">${esc(t)}</span>`).join('');
+const sev=s=>`<span class="sv ${esc(s)}">${esc(s)}</span>`;
+const hlt=h=>`<span class="hl ${h==='OK'?'':/Lock|error/i.test(h)?'h':'w'}">${esc(h)}</span>`;
+const userCell=r=>`<b>${esc(r.user)}</b><small>${esc((r.domain||'')+(r.sam?'\\'+r.sam:''))}</small>`;
+const loadCell=r=>r.loadMs==null?'<span style="color:var(--mut)">–</span>':r.loadMs>SLOW?`<b style="color:var(--md)">${fS(r.loadMs)}</b>`:fS(r.loadMs);
+const freeBar=r=>`<span class="fb ${r.freePct<10?'low':''}">${(+r.freePct).toFixed(r.freePct<10?1:0)}%<span><i style="width:${Math.min(100,+r.freePct)}%"></i></span></span>`;
+
+// ---------- grid component ----------
+const GRIDS={};
+function grid(id,cfg){const el=$(id);let g=GRIDS[id];
+ if(!g){g=GRIDS[id]={el,s:{q:'',sort:cfg.sort||null,dir:cfg.dir||1,page:0,chip:cfg.chips?cfg.chips[0].k:null}};
+  el.innerHTML=(cfg.search||cfg.chips||cfg.csv?`<div class="tb">${cfg.search?`<input type="search" id="${id}-q" placeholder="Search…" aria-label="Search table">`:''}<span class="chips"></span><span class="cnt"></span>${cfg.csv?`<button class="btn" type="button" data-csv="${id}">Copy CSV</button>`:''}</div>`:'')+'<div class="scroll"></div><div class="pg"></div>';
+  const q=el.querySelector('input');if(q)q.addEventListener('input',()=>{g.s.q=q.value;g.s.page=0;draw(g)})}
+ g.c=cfg;draw(g)}
+const val=(c,r)=>c.v?c.v(r):r[c.k];
+function draw(g){const c=g.c,s=g.s;let rows=c.rows;
+ if(s.q){const q=s.q.toLowerCase();rows=rows.filter(r=>c.cols.some(col=>String(val(col,r)??'').toLowerCase().includes(q)))}
+ const chipsEl=g.el.querySelector('.chips');
+ if(c.chips&&chipsEl)chipsEl.innerHTML=c.chips.map(ch=>`<button type="button" class="chip" data-g="${g.el.id}" data-chip="${ch.k}" aria-pressed="${s.chip===ch.k}">${esc(ch.t)}<em>${N(ch.f?rows.filter(ch.f).length:rows.length)}</em></button>`).join('');
+ if(c.chips){const ch=c.chips.find(x=>x.k===s.chip);if(ch&&ch.f)rows=rows.filter(ch.f)}
+ if(s.sort){const col=c.cols.find(x=>x.k===s.sort);const sv=r=>col.s?col.s(r):val(col,r);rows=[...rows].sort((a,b)=>{const x=sv(a),y=sv(b);return(x>y?1:x<y?-1:0)*s.dir})}
+ g.rows=rows;const ps=c.pageSize||25,pages=Math.max(1,Math.ceil(rows.length/ps));if(s.page>=pages)s.page=pages-1;
+ const vis=c.noPage?rows:rows.slice(s.page*ps,s.page*ps+ps);
+ const cnt=g.el.querySelector('.cnt');if(cnt)cnt.textContent=N(rows.length)+' rows';
+ g.el.querySelector('.scroll').innerHTML=`<table><thead><tr>${c.cols.map(col=>`<th class="${col.num?'n':''}" ${s.sort===col.k?`aria-sort="${s.dir>0?'ascending':'descending'}"`:''}><button type="button" data-g="${g.el.id}" data-sort="${col.k}">${esc(col.t)}</button></th>`).join('')}</tr></thead><tbody>${
+  vis.length?vis.map((r,i)=>`<tr ${c.onRow?`class="click" tabindex="0" data-g="${g.el.id}" data-i="${s.page*ps+i}"`:''}>${c.cols.map(col=>`<td class="${col.num?'n':''}">${col.f?col.f(r):esc(val(col,r))}</td>`).join('')}</tr>`).join(''):`<tr><td class="empty" colspan="${c.cols.length}">${esc(c.empty||'Nothing to show.')}</td></tr>`}</tbody></table>`;
+ g.el.querySelector('.pg').innerHTML=c.noPage||pages<2?'':`<button class="btn" type="button" data-g="${g.el.id}" data-page="-1" ${s.page?'':'disabled'}>Previous</button><span>Page ${s.page+1} of ${pages}</span><button class="btn" type="button" data-g="${g.el.id}" data-page="1" ${s.page<pages-1?'':'disabled'}>Next</button>`}
+function csv(g){const c=g.c,e=v=>{v=String(v??'');return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+ return [c.cols.map(x=>e(x.t)).join(','),...g.rows.map(r=>c.cols.map(x=>e(x.csv?x.csv(r):val(x,r))).join(','))].join('\n')}
+
+// ---------- charts ----------
+function nice(span){const p=10**Math.floor(Math.log10(span||1)),m=span/p;return(m<=1?1:m<=2?2:m<=5?5:10)*p}
+function lineChart(el,d){el._d=d;if(!el._ro){el._ro=new ResizeObserver(()=>drawLine(el));el._ro.observe(el)}drawLine(el)}
+function drawLine(el){const d=el._d,W=el.clientWidth;if(!W||!d)return;const Hh=d.h||250,ml=46,mr=64,mt=10,mb=28,pw=W-ml-mr,ph=Hh-mt-mb,n=d.x.length;
+ const all=d.series.flatMap(s=>s.v);let lo=d.zero?0:Math.min(...all),hi=Math.max(...all,1);const st=nice((hi-lo)/4);lo=Math.floor(lo/st)*st;hi=Math.ceil(hi/st)*st||st;
+ const X=i=>ml+i/(n-1)*pw,Y=v=>mt+ph-(v-lo)/(hi-lo)*ph;let s='';
+ for(let v=lo;v<=hi+1e-9;v+=st)s+=`<line x1="${ml}" x2="${ml+pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${ml-8}" y="${Y(v)+4}" text-anchor="end">${esc(d.yf?d.yf(v):N(v))}</text>`;
+ const tk=Math.max(2,Math.min(6,Math.floor(pw/110)));for(let k=0;k<=tk;k++){const i=Math.round(k*(n-1)/tk);s+=`<text x="${X(i)}" y="${Hh-6}" text-anchor="${k===0?'start':k===tk?'end':'middle'}">${esc(d.xf(d.x[i]))}</text>`}
+ s+=`<line x1="${ml}" x2="${ml+pw}" y1="${mt+ph}" y2="${mt+ph}" stroke="var(--mut)" stroke-opacity=".5"/>`;
+ const ends=d.series.map(ser=>({ser,y:Y(ser.v[n-1])})).sort((a,b)=>a.y-b.y);for(let i=1;i<ends.length;i++)if(ends[i].y-ends[i-1].y<15)ends[i].y=ends[i-1].y+15;
+ d.series.forEach(ser=>{s+=`<path d="${ser.v.map((v,i)=>(i?'L':'M')+X(i).toFixed(1)+','+Y(v).toFixed(1)).join('')}" fill="none" stroke="${ser.c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`});
+ ends.forEach(e=>{s+=`<text x="${ml+pw+8}" y="${e.y+4}" style="fill:var(--ink);font-weight:600">${esc(e.ser.n)}</text>`});
+ s+=`<line class="xh" x1="0" x2="0" y1="${mt}" y2="${mt+ph}" stroke="var(--mut)" stroke-dasharray="3 3" visibility="hidden"/>`+d.series.map((ser,k)=>`<circle class="dt" data-k="${k}" r="4.5" fill="${ser.c}" stroke="var(--bg)" stroke-width="2" visibility="hidden"/>`).join('')+`<rect x="${ml}" y="${mt}" width="${pw}" height="${ph}" fill="transparent"/>`;
+ el.innerHTML=`<svg width="${W}" height="${Hh}" role="img" aria-label="${esc(d.label||'Line chart')}">${s}</svg><div class="tip" hidden></div>`;
+ const svg=el.querySelector('svg'),tip=el.querySelector('.tip'),xh=svg.querySelector('.xh'),dots=[...svg.querySelectorAll('.dt')];
+ const move=ev=>{const b=svg.getBoundingClientRect(),i=Math.max(0,Math.min(n-1,Math.round((ev.clientX-b.left-ml)/pw*(n-1)))),x=X(i);
+  xh.setAttribute('x1',x);xh.setAttribute('x2',x);xh.setAttribute('visibility','visible');dots.forEach((c,k)=>{c.setAttribute('cx',x);c.setAttribute('cy',Y(d.series[k].v[i]));c.setAttribute('visibility','visible')});
+  tip.innerHTML=`<b>${esc(d.tf?d.tf(d.x[i]):d.xf(d.x[i]))}</b>`+d.series.map(ser=>`<div><i style="background:${ser.c}"></i>${esc(ser.n)}: <b>${esc(d.yf?d.yf(ser.v[i]):N(ser.v[i]))}</b></div>`).join('');tip.hidden=false;
+  const tw=tip.offsetWidth;tip.style.left=Math.min(W-tw,Math.max(0,x+12>W-tw?x-tw-12:x+12))+'px';tip.style.top=mt+'px'};
+ svg.addEventListener('pointermove',move);svg.addEventListener('pointerleave',()=>{tip.hidden=true;xh.setAttribute('visibility','hidden');dots.forEach(c=>c.setAttribute('visibility','hidden'))})}
+const bars=(id,items,max)=>{max=max||Math.max(1,...items.map(i=>i.v));$(id).innerHTML=items.map(i=>`<div class="bar" title="${esc(i.t||'')}"><span class="bl">${i.h||esc(i.l)}</span><span class="bt"><i style="width:${(i.v/max*100).toFixed(1)}%;${i.c?'background:'+i.c:''}"></i></span><span class="bv">${esc(i.d??N(i.v))}</span></div>`).join('')};
+
+// ---------- views ----------
+const RC={EUS2:'var(--s1)',WEU:'var(--s2)',SEA:'var(--s3)'};
+function renderOverview(){
+ const live=C.live.filter(inR),cont=C.containers.filter(inR),exc=C.exc.filter(inR);
+ const sessions=new Set(live.map(r=>r.sam+'|'+r.host)).size,hiN=exc.filter(e=>e.sev==='High').length,block=exc.filter(e=>e.cls==='BLOCKING').length;
+ const tot=cont.reduce((a,c)=>a+c.sizeGB,0),stale=cont.filter(c=>NOW-c.lastWrite>90*D).length;
+ const hosts=Object.values(HOSTS).filter(h=>inR(h)),rep=hosts.filter(h=>!h.ghost).length,cov=rep/Math.max(1,hosts.length)*100;
+ $('ov-title').textContent=block?`${block} blocking ${block>1?'locks are':'lock is'} stopping users from signing in`:hiN?`${hiN} high-severity exceptions need attention`:`All attached containers are healthy`;
+ $('ov-sub').textContent=`${N(live.length)} containers attached across ${N(sessions)} sessions in ${S.reg==='ALL'?'three regions':RG[S.reg].name}. ${hiN} high-severity exceptions are open; agent coverage is ${cov.toFixed(1)}%.`;
+ const lds=live.filter(r=>r.loadMs!=null).map(r=>r.loadMs);
+ const k=[['Attached containers',N(live.length),`${N(sessions)} sessions · ODFC ${N(live.filter(r=>r.type==='ODFC').length)}`],
+  ['Profile load, p95',fS(pct(lds,.95)),`median ${fS(pct(lds,.5))} · ${lds.filter(x=>x>SLOW).length} over 30 s`,pct(lds,.95)>SLOW],
+  ['High-severity exceptions',N(hiN),`${block} blocking`,hiN>0],
+  ['FSLogix errors, 24 h',N(S.reg==='ALL'?C.events24:exc.filter(e=>e.cls==='FSLX_ERROR'||e.cls==='BLOCKING').length*2),'Apps Operational / Admin'],
+  ['Containers at rest',N(cont.length),`${N(new Set(cont.map(c=>c.sam)).size)} users`],
+  ['Stored on shares',TB(tot),'VHDX file size'],
+  ['Stale over 90 days',N(stale),TB(cont.filter(c=>NOW-c.lastWrite>90*D).reduce((a,c)=>a+c.sizeGB,0))+' reclaimable'],
+  ['Agent coverage',cov.toFixed(1)+'%',`${hosts.length-rep} hosts silent`,cov<98]];
+ $('ov-kpis').innerHTML=k.map(([l,v,n,a])=>`<div class="kpi ${a?'alert':''}"><span>${esc(l)}</span><strong>${esc(v)}</strong><small>${esc(n)}</small></div>`).join('');
+ const regs=REG.filter(inR);
+ $('ov-leg').innerHTML=regs.length>1?regs.map(g=>`<span><i style="background:${RC[g.id]}"></i>${esc(g.name)}</span>`).join(''):'';
+ lineChart($('ov-trend'),{x:C.series.x,series:regs.map(g=>({n:g.id,c:RC[g.id],v:C.series.v[g.id]})),zero:1,xf:fHM,tf:fT,label:'Attached containers over the last 24 hours by region'});
+ const byc={};exc.forEach(e=>byc[e.cls]=(byc[e.cls]||0)+1);
+ const items=Object.keys(CLS).filter(c=>byc[c]).sort((a,b)=>SEVN[CLS[a].s]-SEVN[CLS[b].s]||byc[b]-byc[a]).map(c=>({h:`<span class="sv ${CLS[c].s}" aria-label="${CLS[c].s}"></span>${esc(CLS[c].l)}`,v:byc[c],c:`var(--${CLS[c].s==='High'?'hi':CLS[c].s==='Medium'?'md':'lo'})`}));
+ bars('ov-exc',items.length?items:[{l:'No open exceptions',v:0}]);
+ grid('g-region',{noPage:1,rows:REG.filter(inR).map(g=>{const l=C.live.filter(r=>r.region===g.id),cc=C.containers.filter(r=>r.region===g.id),hs=Object.values(HOSTS).filter(h=>h.region===g.id);
+   return{region:g.name,att:l.length,hi:C.exc.filter(e=>e.region===g.id&&e.sev==='High').length,cont:cc.length,tb:cc.reduce((a,c)=>a+c.sizeGB,0),stale:cc.filter(c=>NOW-c.lastWrite>90*D).length,cov:hs.filter(h=>!h.ghost).length/hs.length*100}}),
+  cols:[{k:'region',t:'Region'},{k:'att',t:'Attached',num:1,f:r=>N(r.att)},{k:'hi',t:'High exc.',num:1,f:r=>r.hi?`<b style="color:var(--hi)">${r.hi}</b>`:'0'},{k:'cont',t:'Containers',num:1,f:r=>N(r.cont)},{k:'tb',t:'Stored',num:1,f:r=>TB(r.tb)},{k:'stale',t:'Stale',num:1,f:r=>N(r.stale)},{k:'cov',t:'Coverage',num:1,f:r=>r.cov.toFixed(1)+'%'}]});
+ grid('g-top',{noPage:1,rows:[...cont].sort((a,b)=>b.sizeGB-a.sizeGB).slice(0,10),onRow:r=>openUser(r.sam),
+  cols:[{k:'user',t:'User',f:userCell},{k:'type',t:'Type'},{k:'region',t:'Region'},{k:'sizeGB',t:'Size',num:1,f:r=>GB(r.sizeGB)},{k:'lastWrite',t:'Last write',f:r=>fD(r.lastWrite)},{k:'flags',t:'Flags',v:r=>flags(r).map(f=>f[0]).join('; '),f:flagHtml}]});
+}
+function renderLive(){const live=C.live.filter(inR);
+ $('lv-title').textContent=`Live sessions: ${N(live.length)} containers attached`;
+ grid('g-live',{rows:live,sort:'health',search:1,csv:1,onRow:r=>openUser(r.sam),
+  chips:[{k:'all',t:'All'},{k:'iss',t:'Issues',f:r=>r.health!=='OK'},{k:'cx',t:'Citrix',f:r=>r.broker==='Citrix'},{k:'avd',t:'AVD',f:r=>r.broker==='AVD'},{k:'dis',t:'Disconnected',f:r=>r.state==='Disconnected'},{k:'slow',t:'Slow load',f:r=>r.loadMs>SLOW},{k:'odfc',t:'ODFC',f:r=>r.type==='ODFC'}],
+  cols:[{k:'health',t:'Health',f:r=>hlt(r.health),s:r=>(r.health==='OK'?'z':'a')+r.health},{k:'user',t:'User',v:r=>r.user+' '+r.domain+'\\'+r.sam,f:userCell,s:r=>r.user},{k:'type',t:'Type'},
+   {k:'host',t:'Host',v:r=>r.host+' '+r.ip,f:r=>`${esc(r.host)}<small>${esc(r.ip)}</small>`,s:r=>r.host},{k:'broker',t:'Broker'},{k:'state',t:'State'},{k:'pool',t:'Catalog / host pool'},{k:'region',t:'Region'},
+   {k:'attach',t:'Attached for',v:r=>fT(r.attach),s:r=>-r.attach,f:r=>`${fDur(NOW-r.attach)}<small>since ${fHM(r.attach)}</small>`},
+   {k:'loadMs',t:'Profile load',num:1,v:r=>r.loadMs==null?'':(r.loadMs/1000).toFixed(1),s:r=>r.loadMs??-1,f:loadCell},
+   {k:'freePct',t:'Free in VHDX',num:1,f:freeBar},{k:'sizeGB',t:'Used',num:1,f:r=>GB(r.sizeGB)},{k:'asOf',t:'As of',v:r=>fT(r.asOf),f:r=>fHM(r.asOf)}]});
+ const pools=REG.filter(inR).flatMap(g=>g.pools.map(p=>{const a=live.filter(r=>r.pool===p.n&&r.loadMs!=null).map(r=>r.loadMs);return{p,a}})).filter(x=>x.a.length);
+ const mx=Math.max(SLOW*1.2,...pools.map(x=>pct(x.a,.95)));
+ bars('lv-load',pools.map(({p,a})=>{const p95=pct(a,.95);return{l:p.n,v:p95,d:`${(pct(a,.5)/1000).toFixed(1)} / ${(p95/1000).toFixed(1)} s`,c:p95>SLOW?'var(--md)':'',t:`${a.length} sessions`}}),mx);
+ grid('g-nocont',{noPage:1,rows:C.nocont.filter(inR),onRow:r=>openUser(r.sam),empty:'Every session has a container.',
+  cols:[{k:'user',t:'User',v:r=>r.user+' '+r.sam,f:userCell},{k:'host',t:'Host'},{k:'broker',t:'Broker'},{k:'pool',t:'Catalog / host pool'},{k:'region',t:'Region'},{k:'logon',t:'Logon',v:r=>fT(r.logon),f:r=>fHM(r.logon)},{k:'reason',t:'Agent finding'}]});
+}
+function renderContainers(){const cont=C.containers.filter(inR);
+ $('ct-title').textContent=`Containers at rest: ${N(cont.length)} on ${REG.filter(inR).length*2} shares`;
+ const bands=[[0,2],[2,5],[5,10],[10,15],[15,20],[20,25],[25,99]];
+ bars('ct-hist',bands.map(([a,b])=>({l:b===99?'25 GB and over':`${a}–${b} GB`,v:cont.filter(c=>c.sizeGB>=a&&c.sizeGB<b).length,c:b===99?'var(--md)':''})));
+ grid('g-shares',{noPage:1,rows:REG.filter(inR).flatMap(g=>['profiles','odfc'].map(sh=>{const cc=C.containers.filter(c=>c.region===g.id&&c.share===sh),used=cc.reduce((a,c)=>a+c.sizeGB,0),prov=sh==='profiles'?5120:3072;return{share:g.sa+'/'+sh,n:cc.length,used,prov,pct:used/prov*100}})),
+  cols:[{k:'share',t:'Account / share'},{k:'n',t:'Containers',num:1,f:r=>N(r.n)},{k:'used',t:'Used',num:1,f:r=>TB(r.used)},{k:'prov',t:'Provisioned',num:1,f:r=>TB(r.prov)},{k:'pct',t:'Used %',num:1,f:r=>`<span class="fb ${r.pct>85?'low':''}">${r.pct.toFixed(0)}%<span><i style="width:${Math.min(100,r.pct)}%"></i></span></span>`}]});
+ grid('g-cont',{rows:cont,sort:'sizeGB',dir:-1,search:1,csv:1,onRow:r=>openUser(r.sam),
+  chips:[{k:'all',t:'All'},{k:'st',t:'Stale > 90 d',f:c=>NOW-c.lastWrite>90*D},{k:'ov',t:'Oversized',f:c=>c.sizeGB>25},{k:'od',t:'Owner disabled',f:c=>c.owner==='Disabled'},{k:'nf',t:'Owner not found',f:c=>c.owner==='Not found'},{k:'dp',t:'Duplicate',f:c=>c.vhdCount>1},{k:'pr',t:'Profile',f:c=>c.type==='Profile'},{k:'of',t:'ODFC',f:c=>c.type==='ODFC'}],
+  cols:[{k:'user',t:'User',v:r=>r.user+' '+r.domain+'\\'+r.sam,f:userCell,s:r=>r.user},{k:'relPath',t:'Name',v:r=>r.relPath.split('/').pop(),f:r=>`${esc(r.relPath.split('/').pop())}<small>${esc(r.account+'/'+r.share)}</small>`},{k:'type',t:'Type'},{k:'region',t:'Region'},
+   {k:'sizeGB',t:'Size',num:1,f:r=>GB(r.sizeGB)},{k:'idle',t:'Idle days',num:1,v:r=>Math.floor((NOW-r.lastWrite)/D),s:r=>NOW-r.lastWrite},{k:'lastWrite',t:'Last write',v:r=>fD(r.lastWrite),s:r=>r.lastWrite},
+   {k:'owner',t:'Owner',f:r=>r.owner==='Enabled'?'Enabled':`<span style="color:var(${r.owner==='Unknown'?'--mut':'--hi'});font-weight:600">${esc(r.owner)}</span>`},{k:'vhdCount',t:'VHDs',num:1},{k:'flags',t:'Flags',v:r=>flags(r).map(f=>f[0]).join('; '),f:flagHtml}]});
+}
+function renderExceptions(){const exc=C.exc.filter(inR),hi=exc.filter(e=>e.sev==='High').length;
+ $('ex-title').textContent=`Exceptions: ${hi} high, ${exc.filter(e=>e.sev==='Medium').length} medium, ${exc.filter(e=>e.sev==='Low').length} low`;
+ grid('g-exc',{rows:exc,sort:'sev',search:1,csv:1,onRow:openExc,
+  chips:[{k:'all',t:'All'},{k:'h',t:'High',f:e=>e.sev==='High'},{k:'m',t:'Medium',f:e=>e.sev==='Medium'},{k:'l',t:'Low',f:e=>e.sev==='Low'},{k:'lock',t:'Locks',f:e=>CLS[e.cls].src==='rec'},{k:'inv',t:'Inventory',f:e=>CLS[e.cls].src==='inv'}],
+  cols:[{k:'sev',t:'Severity',f:e=>sev(e.sev),s:e=>SEVN[e.sev]*1e13+e.first},{k:'cls',t:'Exception',v:e=>CLS[e.cls].l},{k:'user',t:'User',v:e=>e.user+' '+e.sam,f:e=>e.sam?`<b>${esc(e.user)}</b><small>${esc(e.sam)}</small>`:'–'},{k:'target',t:'Host / path',f:e=>`<span title="${esc(e.target)}">${esc(e.target.length>48?'…'+e.target.slice(-46):e.target)}</span>`},
+   {k:'region',t:'Region'},{k:'first',t:'Open for',v:e=>fT(e.first),s:e=>e.first,f:e=>`${fDur(NOW-e.first)}<small>since ${fT(e.first)}</small>`},{k:'consecutive',t:'Runs',num:1},{k:'id',t:'ID'}]});
+}
+const urng=sam=>{let h=0;for(const ch of sam)h=Math.imul(h^ch.charCodeAt(0),16777619);return mk(h)};
+function renderUser(){const b=$('ubody');const u=C.users.find(x=>x.sam===S.user);
+ const hiU=[...new Map(C.exc.filter(e=>e.sev==='High'&&e.sam).map(e=>[e.sam,e])).values()].slice(0,6);
+ $('uquick').innerHTML=hiU.length?'Users with high-severity exceptions: '+hiU.map(e=>`<button class="chip" type="button" data-user="${esc(e.sam)}">${esc(e.user)}</button>`).join(''):'';
+ if(!u){b.innerHTML=`<p class="empty">${S.user?'No user matches “'+esc(S.user)+'”.':'Search for a user to see their containers, attachments and events.'}</p>`;return}
+ const g=RG[u.region],r=urng(u.sam),cs=C.containers.filter(c=>c.sam===u.sam),lv=C.live.filter(x=>x.sam===u.sam),nc=C.nocont.filter(x=>x.sam===u.sam),ex=C.exc.filter(x=>x.sam===u.sam);
+ const off={EUS2:-5,WEU:1,SEA:8}[u.region],hosts=Object.values(HOSTS).filter(h=>h.region===u.region&&!h.ghost);
+ const hist=[];for(let d=29;d>=0;d--){const day=new Date(NOW-d*D);const dow=day.getUTCDay();if(dow===0||dow===6)continue;if(d===0)break;if(r()<.12)continue;const st=Date.UTC(day.getUTCFullYear(),day.getUTCMonth(),day.getUTCDate(),8-off,Math.floor(r()*50));const h=hosts[Math.floor(r()*hosts.length)];hist.push({host:h.name,pool:h.pool,from:st,to:st+(6+r()*3.5)*H,load:Math.round(Math.exp(Math.log(6800)+.4*(r()+r()+r()-1.5)*1.6))})}
+ lv.filter(x=>x.type==='Profile').forEach(x=>hist.push({host:x.host,pool:x.pool,from:x.attach,to:null,load:x.loadMs}));hist.reverse();
+ const evs=[];hist.filter(h=>h.from>NOW-7*D).forEach(h=>{evs.push({t:h.from,host:h.host,lvl:h.load>SLOW?'Warning':'Information',msg:'Profile container attached; profile loaded in '+fS(h.load)});if(u.odfc)evs.push({t:h.from+2000,host:h.host,lvl:'Information',msg:'ODFC container attached'});if(h.to)evs.push({t:h.to,host:h.host,lvl:'Information',msg:'Profile container detached; compaction saved '+(r()*0.6).toFixed(2)+' GB'})});
+ ex.filter(e=>e.cls==='BLOCKING').forEach(e=>{const nh=e.ev['Failed logon on'];for(let k=0;k<3;k++)evs.push({t:e.first+k*20000,host:nh,lvl:'Error',msg:'Failed to attach VHD: the process cannot access the file because it is being used by another process'});evs.push({t:e.first+70000,host:nh,lvl:'Warning',msg:'Profile load fell back to a temporary local profile'})});
+ ex.filter(e=>e.cls==='FSLX_ERROR').forEach(e=>{for(let k=0;k<e.ev['Errors in 24 h'];k++)evs.push({t:e.first+k*15000,host:e.target,lvl:'Error',msg:'Attach retry: the network path was not found'})});
+ evs.sort((a,b)=>b.t-a.t);
+ const days=180,xs=Array.from({length:days},(_,i)=>NOW-(days-1-i)*D);
+ const trend=cs.map(c=>{const out=new Array(days);let v=c.sizeGB;for(let i=days-1;i>=0;i--){out[i]=Math.max(.1,+v.toFixed(2));if(xs[i]<=c.lastWrite+D){v-=c.sizeGB*(.0008+.0016*r());if(i%7===0)v+=r()*.035*v}}return{n:c.type,c:c.type==='Profile'?'var(--s1)':'var(--s2)',v:out}});
+ b.innerHTML=`<h1>${esc(u.display)}</h1><p class="sub">${ex.length?`${ex.length} open exception${ex.length>1?'s':''}: ${esc([...new Set(ex.map(e=>CLS[e.cls].l))].join(', '))}.`:'No open exceptions.'} ${lv.length?'Signed in now on '+esc(lv[0].host)+'.':nc.length?'Signed in without a container on '+esc(nc[0].host)+'.':'Not signed in.'}</p>
+ <div class="idc">${[['Account',u.domain+'\\'+u.sam],['UPN',u.upn],['SID',u.sid],['Owner status',u.owner],['Region',g.name],['Containers',cs.length+' · '+GB(cs.reduce((a,c)=>a+c.sizeGB,0))]].map(([l,v])=>`<div><span>${esc(l)}</span><b>${esc(v)}</b></div>`).join('')}</div>
+ ${ex.length?`<div class="ublk"><h2>Open exceptions</h2><div class="grid" id="g-uexc"></div></div>`:''}
+ <div class="row2"><div class="panel"><h2>Container size, last 180 days <small>VHDX file size on the share</small></h2><div class="legend">${trend.length>1?trend.map(t=>`<span><i style="background:${t.c}"></i>${t.n}</span>`).join(''):''}</div><div class="chart" id="u-trend"></div></div>
+ <div class="panel"><h2>Containers</h2><div class="grid" id="g-ucont"></div></div></div>
+ <div class="ublk"><h2>Current attachments</h2><div class="grid" id="g-ulive"></div></div>
+ <div class="row2 even"><div class="panel"><h2>Attach history, 30 days</h2><div class="grid" id="g-uhist"></div></div><div class="panel"><h2>FSLogix events, 7 days</h2><div class="grid" id="g-uev"></div></div></div>`;
+ ['g-uexc','g-ucont','g-ulive','g-uhist','g-uev'].forEach(id=>delete GRIDS[id]);
+ if(ex.length)grid('g-uexc',{noPage:1,rows:ex,onRow:openExc,cols:[{k:'sev',t:'Severity',f:e=>sev(e.sev)},{k:'cls',t:'Exception',v:e=>CLS[e.cls].l},{k:'target',t:'Host / path',f:e=>esc(e.target.length>56?'…'+e.target.slice(-54):e.target)},{k:'first',t:'Open for',f:e=>fDur(NOW-e.first)},{k:'id',t:'ID'}]});
+ lineChart($('u-trend'),{x:xs,series:trend,h:220,xf:t=>dmf.format(t),tf:fD,yf:v=>v.toFixed(1)+' GB',label:'Container size over 180 days'});
+ grid('g-ucont',{noPage:1,rows:cs,cols:[{k:'type',t:'Type'},{k:'relPath',t:'Path',f:c=>`${esc(c.relPath.split('/').pop())}<small>${esc(c.account+'/'+c.share)}</small>`},{k:'sizeGB',t:'Size',num:1,f:c=>GB(c.sizeGB)},{k:'lastWrite',t:'Last write',f:c=>fT(c.lastWrite)},{k:'flags',t:'Flags',f:flagHtml}]});
+ grid('g-ulive',{noPage:1,rows:lv,empty:nc.length?'No container attached: '+nc[0].reason+'.':'No attached containers.',cols:[{k:'health',t:'Health',f:x=>hlt(x.health)},{k:'type',t:'Type'},{k:'host',t:'Host',f:x=>`${esc(x.host)}<small>${esc(x.ip)}</small>`},{k:'broker',t:'Broker'},{k:'state',t:'State'},{k:'attach',t:'Attached',f:x=>`${fDur(NOW-x.attach)}<small>since ${fHM(x.attach)}</small>`},{k:'freePct',t:'Free in VHDX',num:1,f:freeBar},{k:'asOf',t:'As of',f:x=>fHM(x.asOf)}]});
+ grid('g-uhist',{rows:hist,pageSize:10,cols:[{k:'host',t:'Host',f:h=>`${esc(h.host)}<small>${esc(h.pool)}</small>`},{k:'from',t:'Attached',f:h=>fT(h.from)},{k:'to',t:'Detached',f:h=>h.to?fHM(h.to):'<b>Attached now</b>'},{k:'load',t:'Profile load',num:1,f:h=>loadCell({loadMs:h.load})},{k:'dur',t:'Duration',num:1,f:h=>fDur((h.to||NOW)-h.from)}],empty:'No attachments in 30 days.'});
+ grid('g-uev',{rows:evs,pageSize:10,cols:[{k:'t',t:'Time',f:e=>fT(e.t)},{k:'lvl',t:'Level',f:e=>e.lvl==='Information'?'Info':`<b style="color:var(${e.lvl==='Error'?'--hi':'--md'})">${esc(e.lvl)}</b>`},{k:'host',t:'Host'},{k:'msg',t:'Message',f:e=>`<span style="white-space:normal;display:block;min-width:220px">${esc(e.msg)}</span>`}],empty:'No FSLogix events in 7 days.'});
+}
+function renderHealth(){const hosts=Object.values(HOSTS).filter(inR),rep=hosts.filter(h=>!h.ghost),cov=rep.length/Math.max(1,hosts.length)*100;
+ const runs=C.runs.filter(inR);
+ $('hl-title').textContent=cov>=98?`Data health: coverage ${cov.toFixed(1)}%, all gates pass`:`Data health: coverage ${cov.toFixed(1)}%, below the 98% target`;
+ const lagP95=6.8,hb50=2.6,parseP95=38;
+ $('hl-kpis').innerHTML=[['Agent coverage',cov.toFixed(1)+'%',`${rep.length} of ${hosts.length} running hosts`,cov<98],['Heartbeat age, median',hb50+' min','gate trips above 10 min'],['Pipeline lag, p95',lagP95+' min','target under 10 min'],['Profile log parse, p95',parseP95+' ms','agent step, budget 1,000 ms'],['Last reconcile run',fDur(NOW-Math.max(...runs.map(r=>r.last)))+' ago',`${runs.length} shares, all ok`],['Orphan gate',REG.filter(inR).map(g=>{const hs=Object.values(HOSTS).filter(h=>h.region===g.id);return g.id+' '+(hs.filter(h=>!h.ghost).length/hs.length>=.9?'pass':'held')}).join(' · '),'needs coverage ≥ 90% and fresh data']]
+  .map(([l,v,n,a])=>`<div class="kpi ${a?'alert':''}"><span>${esc(l)}</span><strong style="font-size:${String(v).length>12?'20px':'28px'}">${esc(v)}</strong><small>${esc(n)}</small></div>`).join('');
+ bars('hl-cov',REG.filter(inR).flatMap(g=>g.pools.map(p=>{const all=hosts.filter(h=>h.pool===p.n),ok=all.filter(h=>!h.ghost).length,pc=ok/Math.max(1,all.length)*100;return{h:`${esc(p.n)}`,v:pc,d:pc.toFixed(1)+'%',c:pc<98?'var(--md)':'',t:`${ok} of ${all.length} hosts reporting`}})),100);
+ grid('g-missing',{noPage:1,rows:C.missing.filter(inR),cols:[{k:'name',t:'Host'},{k:'pool',t:'Catalog / host pool'},{k:'why',t:'Finding',f:h=>`<span class="hl ${h.why==='Never reported'?'w':'h'}">${esc(h.why)}</span>`},{k:'lastHb',t:'Last heartbeat',f:h=>h.lastHb?fDur(NOW-h.lastHb)+' ago':'Never'},{k:'img',t:'Image'}],empty:'All running hosts are reporting.'});
+ grid('g-runs',{noPage:1,rows:runs,cols:[{k:'account',t:'Account / share',v:r=>r.account+'/'+r.share},{k:'region',t:'Region'},{k:'last',t:'Last run',f:r=>fHM(r.last)},{k:'handles',t:'Handles',num:1,f:r=>N(r.handles)},{k:'locked',t:'Locked VHDs',num:1,f:r=>N(r.locked)},{k:'pages',t:'Pages',num:1},{k:'dur',t:'Duration',num:1,f:r=>(r.dur/1000).toFixed(1)+' s'},{k:'throttled',t:'Throttled',num:1,f:r=>r.throttled?`<b style="color:var(--md)">${r.throttled}</b>`:'0'},{k:'status',t:'Status',f:()=>'<span class="hl">ok</span>'}]});
+ const next=(utcH)=>{const d=new Date(NOW);let t=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),utcH);if(t>NOW)t-=D;return t};
+ grid('g-sched',{noPage:1,rows:[{j:'FslxAgent (scheduled task on each VDA)',s:'Every 5 min ± 60 s',l:NOW-2*MIN,o:'FSLx_AgentHeartbeat_CL, FSLx_AgentContainer_CL'},{j:'fn-reconcile',s:'Every 15 min',l:Math.max(...C.runs.map(r=>r.last)),o:'FSLx_Reconcile_CL, FSLx_ReconcileRun_CL'},
+  {j:'fn-inventory, West Europe',s:'Daily 01:00 UTC',l:next(1)+ri(14,22)*MIN,o:'FSLx_Inventory_CL'},{j:'fn-inventory, East US 2',s:'Daily 07:00 UTC',l:next(7)+ri(12,20)*MIN,o:'FSLx_Inventory_CL'},{j:'fn-inventory, Southeast Asia',s:'Daily 18:00 UTC',l:next(18)+ri(9,15)*MIN,o:'FSLx_Inventory_CL'},{j:'fn-identity',s:'Daily 03:30 UTC',l:next(3)+31*MIN,o:'FSLx_Identity_CL'}],
+  cols:[{k:'j',t:'Collector'},{k:'s',t:'Schedule'},{k:'l',t:'Last completed',f:r=>fT(r.l)},{k:'r',t:'Result',f:()=>'<span class="hl">Succeeded</span>'},{k:'o',t:'Writes to',f:r=>`<span style="white-space:normal">${esc(r.o)}</span>`}]});
+}
+
+// ---------- drawer ----------
+function openExc(e){const c=CLS[e.cls],q=kql(e);
+ $('dr-body').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center">${sev(e.sev)}<button class="btn" type="button" data-close>Close</button></div>
+ <h2 id="dr-t">${esc(c.l)}</h2><small>${esc(e.id)} · ${esc(RG[e.region].name)}</small>
+ <dl>${[['User',e.sam?e.user+' ('+e.sam+')':'–'],['SID',e.sid||'–'],['Host / path',e.target],['Open since',fT(e.first)+' ('+fDur(NOW-e.first)+')'],['Consecutive runs',e.consecutive],['Gate',e.gate],...Object.entries(e.ev||{})].map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+ <h2 style="font-size:15px">Runbook</h2><ol>${c.rb.map(s=>`<li>${esc(s)}</li>`).join('')}</ol>
+ <div style="display:flex;justify-content:space-between;align-items:center"><h2 style="font-size:15px;margin:0">Query</h2><button class="btn" type="button" data-copytext="kq">Copy</button></div><pre id="kq">${esc(q)}</pre>
+ <p class="note">Phase 1 is read-only. Close handle, reset and archive actions arrive in Phase 2 with the Operator role, a reason and an audit record.</p>
+ <div class="acts">${e.sam?`<button class="btn" type="button" data-user="${esc(e.sam)}">Open user</button>`:''}</div>`;
+ $('drawer').hidden=false;$('dr-body').querySelector('[data-close]').focus()}
+const closeDr=()=>{$('drawer').hidden=true};
+
+// ---------- clipboard ----------
+let tt;const toast=m=>{const t=$('toast');t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,2400)};
+function copy(text,msg){const ok=()=>toast(msg);try{navigator.clipboard.writeText(text).then(ok,fb)}catch(e){fb()}
+ function fb(){const h=$('cliphold');h.value=text;h.select();try{document.execCommand('copy');ok()}catch(e){toast('Copy is blocked here; select the text manually')}}}
+
+// ---------- routing ----------
+const VIEWS=['overview','live','containers','exceptions','users','health'];
+function route(){let v=location.hash.slice(1);if(!VIEWS.includes(v))v='overview';
+ VIEWS.forEach(x=>{$('v-'+x).hidden=x!==v});document.querySelectorAll('nav a').forEach(a=>a.toggleAttribute('aria-current',a.getAttribute('href')==='#'+v)&&a.setAttribute('aria-current','page'));
+ if(v==='users')renderUser();window.scrollTo(0,0)}
+function openUser(sam){S.user=sam;$('uq').value=sam;closeDr();if(location.hash==='#users')renderUser();else location.hash='users'}
+
+function renderAll(){const hi=C.exc.filter(inR).filter(e=>e.sev==='High').length;$('nav-hi').textContent=hi||'';$('nav-hi').hidden=!hi;
+ const asof=Math.max(...C.live.map(r=>r.asOf),0);$('asof').textContent=asof?'Data as of '+fHM(asof):'';
+ renderOverview();renderLive();renderContainers();renderExceptions();renderHealth();if(location.hash==='#users')renderUser()}
+
+// ---------- events ----------
+document.addEventListener('click',ev=>{const t=ev.target.closest('button,tr[data-i]');if(!t)return;
+ const g=t.dataset.g&&GRIDS[t.dataset.g];
+ if(t.dataset.sort&&g){g.s.dir=g.s.sort===t.dataset.sort?-g.s.dir:1;g.s.sort=t.dataset.sort;draw(g)}
+ else if(t.dataset.chip&&g){g.s.chip=t.dataset.chip;g.s.page=0;draw(g)}
+ else if(t.dataset.page&&g){g.s.page+=+t.dataset.page;draw(g)}
+ else if(t.dataset.i&&g){g.c.onRow(g.rows[+t.dataset.i])}
+ else if(t.dataset.csv){const gg=GRIDS[t.dataset.csv];copy(csv(gg),`Copied ${N(gg.rows.length)} rows as CSV`)}
+ else if(t.dataset.copytext){copy($(t.dataset.copytext).textContent,'Query copied')}
+ else if(t.dataset.user){openUser(t.dataset.user)}
+ else if('close' in t.dataset)closeDr()});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape')closeDr();if(ev.key==='Enter'&&ev.target.matches('tr[data-i]'))ev.target.click()});
+$('drawer').addEventListener('click',ev=>{if(ev.target===$('drawer'))closeDr()});
+$('reg').addEventListener('change',e=>{S.reg=e.target.value;Object.values(GRIDS).forEach(g=>g.s.page=0);renderAll()});
+$('uq').addEventListener('change',e=>{const q=e.target.value.trim().toLowerCase();const u=C.users.find(x=>x.sam===q||x.upn===q||x.sid.toLowerCase()===q||x.display.toLowerCase()===q)||C.users.find(x=>(x.sam+' '+x.display+' '+x.upn).toLowerCase().includes(q));S.user=u?u.sam:q;renderUser()});
+$('pasteGo').addEventListener('click',()=>{const m=$('pasteMsg');try{const j=JSON.parse($('paste').value);const ts=v=>typeof v==='number'?v:Date.parse(v);let n=0;
+ if(Array.isArray(j.containers)){C.containers=j.containers.map(c=>({...c,sizeGB:+c.sizeGB||0,lastWrite:ts(c.lastWrite),vhdCount:+c.vhdCount||1}));n+=C.containers.length}
+ if(Array.isArray(j.live)){C.live=j.live.map(r=>({...r,logon:ts(r.logon),attach:ts(r.attach),asOf:ts(r.asOf),sizeGB:+r.sizeGB||0,volGB:+r.volGB||30,freePct:r.volGB?+((1-r.sizeGB/r.volGB)*100).toFixed(1):+r.freePct||0,health:r.health||'OK',loadMs:r.loadMs==null||r.loadMs===''?null:+r.loadMs}));n+=C.live.length}
+ if(!n)throw new Error('No containers or live arrays found');renderAll();m.textContent=`Loaded ${N(n)} rows. Charts, exceptions and data health still show sample data.`}catch(e){m.textContent='Could not load: '+e.message}});
+
+// ---------- boot ----------
+gen();
+$('ulist').innerHTML=C.users.slice(0,400).map(u=>`<option value="${esc(u.sam)}">${esc(u.display)}</option>`).join('');
+S.user=(C.exc.find(e=>e.cls==='BLOCKING')||{}).sam||C.users[0].sam;$('uq').value=S.user;
+window.addEventListener('hashchange',route);
+renderAll();route();
+}
+</script>
+</body>
+</html>

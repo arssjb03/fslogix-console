@@ -1,0 +1,18 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "powershell",
+    "FUNCTIONS_WORKER_RUNTIME_VERSION": "7.4",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FSLX_MI_CLIENT_ID": "<COLLECTOR_MI_CLIENT_ID>",
+    "FSLX_DCE_ENDPOINT": "https://<dce-name>.<region>-1.ingest.monitor.azure.com",
+    "FSLX_DCR_IMMUTABLE_ID": "dcr-<immutable-id>",
+    "FSLX_LAW_WORKSPACE_ID": "<LAW_WORKSPACE_GUID>",
+    "FSLX_KEYVAULT_URI": "https://<kv-name>.vault.azure.net/",
+    "FSLX_STORAGE_TARGETS": "[{\"region\":\"westeurope\",\"account\":\"<STORAGE_ACCOUNT_WEU>\",\"share\":\"<PROFILE_SHARE_WEU>\",\"type\":\"Profile\"},{\"region\":\"westeurope\",\"account\":\"<STORAGE_ACCOUNT_WEU>\",\"share\":\"<ODFC_SHARE_WEU>\",\"type\":\"ODFC\"}]",
+    "FSLX_AVD_HOSTPOOL_IDS": "[]",
+    "FSLX_CITRIX_CUSTOMERID": "<CITRIX_CUSTOMER_ID>",
+    "FSLX_CITRIX_CLIENTID": "<CITRIX_API_CLIENT_ID>",
+    "FSLX_CITRIX_API_HOST": "api.cloud.com"
+  }
+}

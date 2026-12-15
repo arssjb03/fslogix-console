@@ -1,0 +1,28 @@
+@page "/containers"
+@inject IPortalData Data
+
+<PageTitle>Containers at rest · FSLogix</PageTitle>
+<h1>Containers at rest</h1>
+<p class="muted">
+    Daily inventory of every Profile and ODFC share. Size is the VHD(X) file size on the share (allocated), not the data inside it.
+    Flags: Stale &gt; @Data.Options.StaleDays days idle · Oversized &gt; @Data.Options.OversizedGB GB · Duplicate VHD · Owner not found / disabled.
+</p>
+
+<div class="chips">
+    @foreach (var f in new[] { "", "Stale", "Oversized", "Duplicate", "Owner", "ODFC", "Profile" })
+    {
+        <button class="chip @(quick == f ? "on" : "")" @onclick="() => quick = f">@(f == "" ? "All" : f)</button>
+    }
+</div>
+
+<DataGrid Result="containers" ExportName="containers" InitialFilter="@quick"
+          Columns="@([new Col("User", UserLink: true), new Col("DisplayName", "Name"), new Col("ContainerType", "Type"), new Col("Region"),
+                      new Col("SizeGB", "Size (GB)"), new Col("DaysIdle", "Days idle"), new Col("LastWrite", "Last write (UTC)"),
+                      new Col("Owner"), new Col("Flags"), new Col("VhdCount", "VHDs"), new Col("StorageAccount", "Storage"), new Col("Share")])" />
+
+@code {
+    private QueryResult? containers;
+    private string quick = "";
+
+    protected override async Task OnInitializedAsync() => containers = await Data.GetContainersAsync();
+}

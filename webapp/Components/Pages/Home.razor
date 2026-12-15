@@ -1,0 +1,46 @@
+@page "/"
+@inject IPortalData Data
+
+<PageTitle>FSLogix Admin Portal</PageTitle>
+<h1>Overview</h1>
+
+@if (overview is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (overview.Kpis.Error is not null)
+{
+    <div class="error-box">@overview.Kpis.Error</div>
+}
+else
+{
+    var k = overview.Kpis;
+    var row = k.Rows.FirstOrDefault();
+    <div class="kpis">
+        <Kpi Label="Containers attached now" Value="@V(row, "AttachedNow")" />
+        <Kpi Label="Orphaned / misplaced locks" Value="@V(row, "OrphanedLocks")" Alert="@(N(row, "OrphanedLocks") > 0)" />
+        <Kpi Label="FSLogix errors (24 h)" Value="@V(row, "FslogixErrors24h")" Alert="@(N(row, "FslogixErrors24h") > 0)" />
+        <Kpi Label="Containers at rest" Value="@V(row, "TotalContainers")" />
+        <Kpi Label="Total size (GB)" Value="@V(row, "TotalGB")" />
+        <Kpi Label="@($"Stale (> {Data.Options.StaleDays} d)")" Value="@V(row, "StaleContainers")" />
+    </div>
+
+    <h2>By region</h2>
+    <DataGrid Result="overview.ByRegion" />
+
+    <h2>Top 10 largest containers</h2>
+    <DataGrid Result="overview.TopLargest"
+              Columns="@([new Col("User", UserLink: true), new Col("Region"), new Col("ContainerType", "Type"), new Col("SizeGB", "Size (GB)"), new Col("DaysIdle", "Days idle"), new Col("Owner")])" />
+}
+
+@code {
+    private OverviewData? overview;
+
+    protected override async Task OnInitializedAsync() => overview = await Data.GetOverviewAsync();
+
+    private string V(object?[]? row, string col) =>
+        row is null ? "–" : Fmt.Cell(overview!.Kpis.Value(row, col)) is { Length: > 0 } s ? s : "0";
+
+    private double N(object?[]? row, string col) =>
+        row is null ? 0 : Convert.ToDouble(overview!.Kpis.Value(row, col) ?? 0);
+}

@@ -1,0 +1,36 @@
+@page "/live"
+@inject IPortalData Data
+
+<PageTitle>Live sessions · FSLogix</PageTitle>
+<h1>Live sessions</h1>
+<p class="muted">
+    Containers with an open SMB handle right now (refreshed every 5 minutes), matched to Citrix DaaS and AVD sessions.
+    <b>Orphaned lock</b> = handle with no broker session for that user ·
+    <b>Lock on other host</b> = the user has a session, but on a different VDA than the one holding the container.
+</p>
+<button class="btn" @onclick="Reload">Refresh</button>
+
+<DataGrid Result="live" ExportName="live"
+          Columns="@([new Col("Health"), new Col("User", UserLink: true), new Col("ContainerType", "Type"), new Col("Host", "VDA / host"),
+                      new Col("Broker"), new Col("SessionState", "State"), new Col("Pool", "Delivery group / pool"), new Col("Region"),
+                      new Col("OpenTime", "Attached since (UTC)"), new Col("AttachedMinutes", "Minutes"), new Col("ClientIp", "VDA IP"),
+                      new Col("StorageAccount", "Storage"), new Col("Share")])" />
+
+<h2>Sessions without a profile container</h2>
+<p class="muted">Broker sessions with no open handle on any Profile share. Usually a temporary/local profile, or a user excluded from FSLogix — check before acting.</p>
+<DataGrid Result="noHandle"
+          Columns="@([new Col("User", UserLink: true), new Col("Broker"), new Col("Host"), new Col("SessionState", "State"), new Col("Pool"), new Col("StartTime", "Session start (UTC)")])" />
+
+@code {
+    private QueryResult? live, noHandle;
+
+    protected override async Task OnInitializedAsync() => await Reload();
+
+    private async Task Reload()
+    {
+        live = null; noHandle = null;
+        var a = Data.GetLiveAsync();
+        var b = Data.GetSessionsWithoutHandleAsync();
+        live = await a; noHandle = await b;
+    }
+}

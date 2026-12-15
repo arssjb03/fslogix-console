@@ -1,0 +1,42 @@
+@using FslxPortal.Data
+@* Lightweight inline SVG line chart: one line per VHD file. No JS dependencies. *@
+
+@{
+    const int W = 760, H = 220, P = 36;
+    var iDay = Result.Index("Day"); var iFile = Result.Index("FileName"); var iSize = Result.Index("SizeGB");
+    var pts = Result.Rows.Select(r => (Day: ToDate(r[iDay]), File: r[iFile]?.ToString() ?? "", Size: Convert.ToDouble(r[iSize] ?? 0))).ToList();
+    var minD = pts.Min(p => p.Day); var maxD = pts.Max(p => p.Day);
+    var span = Math.Max(1, (maxD - minD).TotalDays);
+    var maxS = Math.Max(1, pts.Max(p => p.Size)) * 1.1;
+    string[] colors = ["#2563eb", "#d97706", "#059669", "#7c3aed"];
+    var files = pts.Select(p => p.File).Distinct().ToList();
+}
+
+<svg class="chart" viewBox="0 0 @W @H" role="img" aria-label="Container size over time">
+    <line x1="@P" y1="@(H - P)" x2="@(W - 10)" y2="@(H - P)" class="axis" />
+    <line x1="@P" y1="10" x2="@P" y2="@(H - P)" class="axis" />
+    <text x="4" y="16" class="lbl">@maxS.ToString("0.#") GB</text>
+    <text x="4" y="@(H - P)" class="lbl">0</text>
+    <text x="@P" y="@(H - 12)" class="lbl">@minD.ToString("yyyy-MM-dd")</text>
+    <text x="@(W - 90)" y="@(H - 12)" class="lbl">@maxD.ToString("yyyy-MM-dd")</text>
+    @for (var f = 0; f < files.Count; f++)
+    {
+        var line = string.Join(" ", pts.Where(p => p.File == files[f]).OrderBy(p => p.Day).Select(p =>
+            $"{(P + (p.Day - minD).TotalDays / span * (W - P - 10)):0.#},{(H - P - p.Size / maxS * (H - P - 10)):0.#}"));
+        <g>
+            <polyline points="@line" fill="none" stroke="@colors[f % colors.Length]" stroke-width="2" />
+            <text x="@(P + 8)" y="@(22 + f * 14)" class="lbl" fill="@colors[f % colors.Length]">@files[f]</text>
+        </g>
+    }
+</svg>
+
+@code {
+    [Parameter, EditorRequired] public QueryResult Result { get; set; } = default!;
+
+    private static DateTime ToDate(object? v) => v switch
+    {
+        DateTimeOffset d => d.UtcDateTime,
+        DateTime d => d,
+        _ => DateTime.Parse(v?.ToString() ?? DateTime.UtcNow.ToString("o"))
+    };
+}

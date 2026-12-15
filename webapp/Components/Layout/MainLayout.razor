@@ -1,0 +1,32 @@
+@inherits LayoutComponentBase
+@inject IPortalData Data
+
+<div class="shell">
+    <nav class="sidebar">
+        <div class="brand">FSLogix<br /><span>Admin Portal</span></div>
+        <NavLink href="" Match="NavLinkMatch.All">Overview</NavLink>
+        <NavLink href="live">Live sessions</NavLink>
+        <NavLink href="containers">Containers at rest</NavLink>
+        <NavLink href="exceptions">Exceptions</NavLink>
+        <NavLink href="user">User lookup</NavLink>
+        <div class="sidebar-foot">
+            <AuthorizeView>
+                <Authorized>@context.User.Identity?.Name</Authorized>
+            </AuthorizeView>
+            <div>Read-only · Phase 1</div>
+        </div>
+    </nav>
+    <main>
+        @if (Data.IsDemo)
+        {
+            <div class="demo-banner">Demo data — no Log Analytics workspace configured.</div>
+        }
+        @Body
+    </main>
+</div>
+
+<div id="blazor-error-ui">
+    An unhandled error has occurred.
+    <a href="" class="reload">Reload</a>
+    <a class="dismiss">🗙</a>
+</div>

@@ -1,0 +1,53 @@
+# Copy to terraform.tfvars and replace every <PLACEHOLDER>.
+
+subscription_id     = "<PORTAL_SUBSCRIPTION_ID>"
+resource_group_name = "<PORTAL_RESOURCE_GROUP>"   # e.g. rg-fslx-portal-prd
+location            = "westeurope"
+name_prefix         = "fslxportal"
+
+function_integration_subnet_id   = "/subscriptions/<SUB_ID>/resourceGroups/<NET_RG>/providers/Microsoft.Network/virtualNetworks/<VNET>/subnets/<SNET_FUNC>"
+webapp_integration_subnet_id     = "/subscriptions/<SUB_ID>/resourceGroups/<NET_RG>/providers/Microsoft.Network/virtualNetworks/<VNET>/subnets/<SNET_WEB_INT>"
+private_endpoint_subnet_id       = "/subscriptions/<SUB_ID>/resourceGroups/<NET_RG>/providers/Microsoft.Network/virtualNetworks/<VNET>/subnets/<SNET_PE>"
+privatelink_websites_dns_zone_id = "/subscriptions/<SUB_ID>/resourceGroups/<DNS_RG>/providers/Microsoft.Network/privateDnsZones/privatelink.azurewebsites.net"
+
+fslogix_storage = [
+  {
+    region        = "eastus2"
+    account_name  = "<STORAGE_ACCOUNT_EUS2>"
+    resource_id   = "/subscriptions/<SUB_ID>/resourceGroups/<RG>/providers/Microsoft.Storage/storageAccounts/<STORAGE_ACCOUNT_EUS2>"
+    profile_share = "<PROFILE_SHARE_EUS2>"
+    odfc_share    = "<ODFC_SHARE_EUS2>"
+  },
+  {
+    region        = "westeurope"
+    account_name  = "<STORAGE_ACCOUNT_WEU>"
+    resource_id   = "/subscriptions/<SUB_ID>/resourceGroups/<RG>/providers/Microsoft.Storage/storageAccounts/<STORAGE_ACCOUNT_WEU>"
+    profile_share = "<PROFILE_SHARE_WEU>"
+    odfc_share    = "<ODFC_SHARE_WEU>"
+  },
+  {
+    region        = "southeastasia"
+    account_name  = "<STORAGE_ACCOUNT_SEA>"
+    resource_id   = "/subscriptions/<SUB_ID>/resourceGroups/<RG>/providers/Microsoft.Storage/storageAccounts/<STORAGE_ACCOUNT_SEA>"
+    profile_share = "<PROFILE_SHARE_SEA>"
+    odfc_share    = "<ODFC_SHARE_SEA>"
+  }
+]
+
+avd_host_pool_ids = [
+  "/subscriptions/<SUB_ID>/resourceGroups/<AVD_RG>/providers/Microsoft.DesktopVirtualization/hostPools/<HOSTPOOL>"
+]
+
+vda_scope_ids = [
+  "/subscriptions/<VDA_SUB_ID>"
+]
+
+citrix_customer_id = "<CITRIX_CUSTOMER_ID>"
+citrix_client_id   = "<CITRIX_API_CLIENT_ID>"
+citrix_api_host    = "api.cloud.com"
+
+portal_reader_group_object_id = "<VDI_TEAM_ENTRA_GROUP_OBJECT_ID>"
+grant_graph_permission        = false
+
+stale_days   = 90
+oversized_gb = 25

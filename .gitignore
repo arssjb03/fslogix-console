@@ -1,0 +1,12 @@
+# Terraform
+infra/.terraform/
+infra/*.tfstate*
+infra/terraform.tfvars
+infra/.terraform.lock.hcl.bak
+# .NET
+webapp/bin/
+webapp/obj/
+webapp/publish/
+# Functions
+collectors/local.settings.json
+*.zip
