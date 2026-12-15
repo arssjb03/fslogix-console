@@ -9,6 +9,7 @@ function_integration_subnet_id   = "/subscriptions/<SUB_ID>/resourceGroups/<NET_
 webapp_integration_subnet_id     = "/subscriptions/<SUB_ID>/resourceGroups/<NET_RG>/providers/Microsoft.Network/virtualNetworks/<VNET>/subnets/<SNET_WEB_INT>"
 private_endpoint_subnet_id       = "/subscriptions/<SUB_ID>/resourceGroups/<NET_RG>/providers/Microsoft.Network/virtualNetworks/<VNET>/subnets/<SNET_PE>"
 privatelink_websites_dns_zone_id = "/subscriptions/<SUB_ID>/resourceGroups/<DNS_RG>/providers/Microsoft.Network/privateDnsZones/privatelink.azurewebsites.net"
+privatelink_sql_dns_zone_id      = "/subscriptions/<SUB_ID>/resourceGroups/<DNS_RG>/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net"
 
 fslogix_storage = [
   {
@@ -34,20 +35,18 @@ fslogix_storage = [
   }
 ]
 
-avd_host_pool_ids = [
-  "/subscriptions/<SUB_ID>/resourceGroups/<AVD_RG>/providers/Microsoft.DesktopVirtualization/hostPools/<HOSTPOOL>"
-]
-
 vda_scope_ids = [
   "/subscriptions/<VDA_SUB_ID>"
 ]
 
-citrix_customer_id = "<CITRIX_CUSTOMER_ID>"
-citrix_client_id   = "<CITRIX_API_CLIENT_ID>"
-citrix_api_host    = "api.cloud.com"
+machine_catalog_tag = "MachineCatalog"
+allowed_client_ips  = [] # backup servers, jump hosts
+inventory_hours_utc = { westeurope = 1, eastus2 = 7, southeastasia = 18 }
 
 portal_reader_group_object_id = "<VDI_TEAM_ENTRA_GROUP_OBJECT_ID>"
 grant_graph_permission        = false
 
-stale_days   = 90
-oversized_gb = 25
+sql_admin_group_name      = "<SQL_ADMIN_GROUP>"
+sql_admin_group_object_id = "<SQL_ADMIN_GROUP_OBJECT_ID>"
+
+history_days = 7

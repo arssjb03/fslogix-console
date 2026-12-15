@@ -130,12 +130,12 @@ public static class Kql
 
     public static string OverviewByRegion(int staleDays, int oversizedGb) =>
         LiveCore + ContainersCore(staleDays, oversizedGb) + """
-        let attached = Live | summarize Attached = count(), Citrix = countif(Broker == "CitrixDaaS"), AVD = countif(Broker == "AVD"),
+        let attached = Live | summarize Attached = count(),
                                         Orphaned = countif(Health != "OK") by Region;
         Containers
         | summarize Containers = countif(VhdCount > 0), SizeGB = round(sum(SizeGB), 0), Stale = countif(FlagList has "Stale") by Region
         | join kind=fullouter attached on Region
-        | project Region = coalesce(Region, Region1), Attached = coalesce(Attached, 0), Citrix = coalesce(Citrix, 0), AVD = coalesce(AVD, 0),
+        | project Region = coalesce(Region, Region1), Attached = coalesce(Attached, 0),
                   Orphaned = coalesce(Orphaned, 0), Containers = coalesce(Containers, 0), SizeGB = coalesce(SizeGB, 0.0), Stale = coalesce(Stale, 0)
         | order by Region asc
         """;

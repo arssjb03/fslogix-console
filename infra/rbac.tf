@@ -1,5 +1,6 @@
 # ---------------------------------------------------------------------------
-# Collector identity — least privilege, read-only everywhere except ingestion
+# Collector identity — least privilege, read-only everywhere except the console database.
+# Database roles are granted in SQL, see sql/02-access.sql
 # ---------------------------------------------------------------------------
 
 # Function host storage (deployment package + runtime state)
@@ -30,36 +31,14 @@ resource "azurerm_role_assignment" "collector_fslogix_read" {
   principal_id         = azurerm_user_assigned_identity.collector.principal_id
 }
 
-# Ingest into the custom tables
-resource "azurerm_role_assignment" "collector_dcr_publish" {
-  scope                = azurerm_monitor_data_collection_rule.ingest.id
-  role_definition_name = "Monitoring Metrics Publisher"
-  principal_id         = azurerm_user_assigned_identity.collector.principal_id
-}
-
-# Read latest inventory SIDs for the identity lookup
+# Read what the VDA agents reported
 resource "azurerm_role_assignment" "collector_law_read" {
   scope                = azurerm_log_analytics_workspace.this.id
   role_definition_name = "Log Analytics Reader"
   principal_id         = azurerm_user_assigned_identity.collector.principal_id
 }
 
-# Citrix API secret
-resource "azurerm_role_assignment" "collector_kv" {
-  scope                = azurerm_key_vault.this.id
-  role_definition_name = "Key Vault Secrets User"
-  principal_id         = azurerm_user_assigned_identity.collector.principal_id
-}
-
-# AVD user sessions
-resource "azurerm_role_assignment" "collector_avd" {
-  for_each             = toset(var.avd_host_pool_ids)
-  scope                = each.value
-  role_definition_name = "Desktop Virtualization Reader"
-  principal_id         = azurerm_user_assigned_identity.collector.principal_id
-}
-
-# VDA IP -> VM name lookup (Resource Graph)
+# Which VDAs should be running, with IPs and tags (Resource Graph)
 resource "azurerm_role_assignment" "collector_vda_reader" {
   for_each             = toset(var.vda_scope_ids)
   scope                = each.value
@@ -81,10 +60,16 @@ resource "azuread_app_role_assignment" "collector_graph" {
 }
 
 # ---------------------------------------------------------------------------
-# Web app identity — query Log Analytics only
+# Web app identity - Log Analytics reader, Key Vault for its own sign-in secret, SQL role portal_app
 # ---------------------------------------------------------------------------
 resource "azurerm_role_assignment" "webapp_law_read" {
   scope                = azurerm_log_analytics_workspace.this.id
   role_definition_name = "Log Analytics Reader"
+  principal_id         = azurerm_linux_web_app.portal.identity[0].principal_id
+}
+
+resource "azurerm_role_assignment" "webapp_kv" {
+  scope                = azurerm_key_vault.this.id
+  role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_linux_web_app.portal.identity[0].principal_id
 }

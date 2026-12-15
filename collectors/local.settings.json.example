@@ -5,14 +5,12 @@
     "FUNCTIONS_WORKER_RUNTIME_VERSION": "7.4",
     "AzureWebJobsStorage": "UseDevelopmentStorage=true",
     "FSLX_MI_CLIENT_ID": "<COLLECTOR_MI_CLIENT_ID>",
-    "FSLX_DCE_ENDPOINT": "https://<dce-name>.<region>-1.ingest.monitor.azure.com",
-    "FSLX_DCR_IMMUTABLE_ID": "dcr-<immutable-id>",
     "FSLX_LAW_WORKSPACE_ID": "<LAW_WORKSPACE_GUID>",
-    "FSLX_KEYVAULT_URI": "https://<kv-name>.vault.azure.net/",
-    "FSLX_STORAGE_TARGETS": "[{\"region\":\"westeurope\",\"account\":\"<STORAGE_ACCOUNT_WEU>\",\"share\":\"<PROFILE_SHARE_WEU>\",\"type\":\"Profile\"},{\"region\":\"westeurope\",\"account\":\"<STORAGE_ACCOUNT_WEU>\",\"share\":\"<ODFC_SHARE_WEU>\",\"type\":\"ODFC\"}]",
-    "FSLX_AVD_HOSTPOOL_IDS": "[]",
-    "FSLX_CITRIX_CUSTOMERID": "<CITRIX_CUSTOMER_ID>",
-    "FSLX_CITRIX_CLIENTID": "<CITRIX_API_CLIENT_ID>",
-    "FSLX_CITRIX_API_HOST": "api.cloud.com"
+    "FSLX_SQL_SERVER": "<SQL_SERVER>.database.windows.net",
+    "FSLX_SQL_DATABASE": "<SQL_DATABASE>",
+    "FSLX_VDA_SCOPES": "[\"/subscriptions/<VDA_SUB_ID>\"]",
+    "FSLX_CATALOG_TAG": "<MACHINE_CATALOG_TAG>",
+    "FSLX_INVENTORY_HOURS": "{\"westeurope\":1,\"eastus2\":7,\"southeastasia\":18}",
+    "FSLX_ALLOWED_CLIENT_IPS": ""
   }
 }

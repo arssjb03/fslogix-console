@@ -30,7 +30,7 @@ variable "tags" {
   type = map(string)
   default = {
     service     = "VDI"
-    application = "FSLogix Admin Portal"
+    application = "FSLogix Console"
     owner       = "VDI Platform"
   }
 }
@@ -62,7 +62,7 @@ variable "privatelink_websites_dns_zone_id" {
 variable "fslogix_storage" {
   description = <<EOT
 FSLogix storage accounts per region. Profile and ODFC containers live in separate shares of the same account.
-resource_id is used for RBAC; account_name/shares are passed to the collectors.
+resource_id is used for RBAC; account_name/shares are loaded into the database by deploy.ps1.
 EOT
   type = list(object({
     region        = string
@@ -96,36 +96,30 @@ EOT
   ]
 }
 
-# ---------------- Brokers ----------------
-
-variable "avd_host_pool_ids" {
-  description = "Resource IDs of AVD host pools to read user sessions from."
-  type        = list(string)
-  default     = []
-}
+# ---------------- VDAs ----------------
 
 variable "vda_scope_ids" {
-  description = "Subscriptions or resource groups containing Citrix VDAs / AVD hosts. Collector gets Reader here to map VDA IP -> VM name via Resource Graph."
+  description = "Subscriptions or resource groups that contain Citrix VDAs, and only those. Every running VM here is expected to report."
   type        = list(string)
   default     = []
 }
 
-variable "citrix_customer_id" {
-  description = "Citrix Cloud customer ID. The API client secret is stored manually in Key Vault as 'citrix-client-secret'."
+variable "machine_catalog_tag" {
+  description = "VM tag that holds the Citrix machine catalog name. Without the tag the resource group name is shown."
   type        = string
-  default     = "<CITRIX_CUSTOMER_ID>"
+  default     = "MachineCatalog"
 }
 
-variable "citrix_client_id" {
-  description = "Citrix Cloud API client ID (read-only Monitor access is enough)."
-  type        = string
-  default     = "<CITRIX_API_CLIENT_ID>"
+variable "allowed_client_ips" {
+  description = "Known non-VDA clients of the FSLogix shares (backup servers, jump hosts). Their handles are ignored."
+  type        = list(string)
+  default     = []
 }
 
-variable "citrix_api_host" {
-  description = "Citrix Cloud API host for the customer's control plane region: api.cloud.com (US), api-eu.cloud.com, api-ap-s.cloud.com."
-  type        = string
-  default     = "api.cloud.com"
+variable "inventory_hours_utc" {
+  description = "Hour (UTC) in which each region's shares are listed. Pick the local night. Keys match fslogix_storage.region."
+  type        = map(number)
+  default     = { westeurope = 1, eastus2 = 7, southeastasia = 18 }
 }
 
 # ---------------- Access ----------------
@@ -141,25 +135,36 @@ variable "grant_graph_permission" {
   default     = false
 }
 
-# ---------------- Retention / thresholds ----------------
+# ---------------- Database ----------------
 
-variable "law_retention_days" {
-  type    = number
-  default = 90
+variable "sql_admin_group_name" {
+  description = "Entra group that administers the database. The server accepts Entra sign-in only."
+  type        = string
 }
 
-variable "inventory_total_retention_days" {
-  description = "Total (interactive + long-term) retention for inventory snapshots, for size trends."
+variable "sql_admin_group_object_id" {
+  type = string
+}
+
+variable "sql_sku" {
+  type    = string
+  default = "S1"
+}
+
+variable "privatelink_sql_dns_zone_id" {
+  description = "Resource ID of the existing privatelink.database.windows.net private DNS zone."
+  type        = string
+}
+
+# ---------------- Retention ----------------
+# Thresholds (stale days, sizes) and the SQL retention periods are rows in cfg.Setting and cfg.Retention.
+
+variable "history_days" {
+  description = "Retention of the agent tables and the Event table in Log Analytics."
   type        = number
-  default     = 730
-}
-
-variable "stale_days" {
-  type    = number
-  default = 90
-}
-
-variable "oversized_gb" {
-  type    = number
-  default = 25
+  default     = 7
+  validation {
+    condition     = var.history_days >= 4
+    error_message = "Log Analytics keeps at least 4 days."
+  }
 }

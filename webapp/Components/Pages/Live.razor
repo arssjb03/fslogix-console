@@ -4,7 +4,7 @@
 <PageTitle>Live sessions · FSLogix</PageTitle>
 <h1>Live sessions</h1>
 <p class="muted">
-    Containers with an open SMB handle right now (refreshed every 5 minutes), matched to Citrix DaaS and AVD sessions.
+    Containers with an open SMB handle right now (refreshed every 5 minutes), matched to Citrix DaaS sessions.
     <b>Orphaned lock</b> = handle with no broker session for that user ·
     <b>Lock on other host</b> = the user has a session, but on a different VDA than the one holding the container.
 </p>
@@ -12,7 +12,7 @@
 
 <DataGrid Result="live" ExportName="live"
           Columns="@([new Col("Health"), new Col("User", UserLink: true), new Col("ContainerType", "Type"), new Col("Host", "VDA / host"),
-                      new Col("Broker"), new Col("SessionState", "State"), new Col("Pool", "Delivery group / pool"), new Col("Region"),
+                      new Col("Broker"), new Col("SessionState", "State"), new Col("Pool", "Machine catalog"), new Col("Region"),
                       new Col("OpenTime", "Attached since (UTC)"), new Col("AttachedMinutes", "Minutes"), new Col("ClientIp", "VDA IP"),
                       new Col("StorageAccount", "Storage"), new Col("Share")])" />
 

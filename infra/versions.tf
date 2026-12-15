@@ -25,7 +25,7 @@ terraform {
   #   resource_group_name  = "<STATE_RG>"
   #   storage_account_name = "<STATE_STORAGE_ACCOUNT>"
   #   container_name       = "tfstate"
-  #   key                  = "fslogix-admin-portal.tfstate"
+  #   key                  = "fslogix-console.tfstate"
   #   use_azuread_auth     = true
   # }
 }

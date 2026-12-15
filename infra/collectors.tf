@@ -17,7 +17,8 @@ resource "azurerm_user_assigned_identity" "collector" {
 }
 
 # ---------------------------------------------------------------------------
-# Key Vault (RBAC) — holds the Citrix Cloud API client secret
+# Key Vault (RBAC) - holds only the Easy Auth client secret of the web app.
+# The value is created by deploy.ps1 and never enters Terraform state.
 # ---------------------------------------------------------------------------
 resource "azurerm_key_vault" "this" {
   name                          = "kv-${var.name_prefix}-${random_string.suffix.result}"
@@ -31,9 +32,6 @@ resource "azurerm_key_vault" "this" {
   public_network_access_enabled = true # tighten with a private endpoint once networking is confirmed
   tags                          = var.tags
 }
-
-# Secret value is set manually (never in Terraform state):
-#   az keyvault secret set --vault-name <kv> --name citrix-client-secret --value <secret>
 
 # ---------------------------------------------------------------------------
 # Function App host storage (deployment package container, identity-based)
@@ -75,15 +73,6 @@ resource "azurerm_service_plan" "func" {
   tags                = var.tags
 }
 
-locals {
-  storage_targets = flatten([
-    for s in var.fslogix_storage : [
-      { region = s.region, account = s.account_name, share = s.profile_share, type = "Profile" },
-      { region = s.region, account = s.account_name, share = s.odfc_share, type = "ODFC" }
-    ]
-  ])
-}
-
 resource "azurerm_function_app_flex_consumption" "collector" {
   name                = "func-${var.name_prefix}-${random_string.suffix.result}"
   resource_group_name = azurerm_resource_group.this.name
@@ -118,18 +107,15 @@ resource "azurerm_function_app_flex_consumption" "collector" {
     AzureWebJobsStorage__credential  = "managedidentity"
     AzureWebJobsStorage__clientId    = azurerm_user_assigned_identity.collector.client_id
 
-    FSLX_MI_CLIENT_ID      = azurerm_user_assigned_identity.collector.client_id
-    FSLX_DCE_ENDPOINT      = azurerm_monitor_data_collection_endpoint.ingest.logs_ingestion_endpoint
-    FSLX_DCR_IMMUTABLE_ID  = azurerm_monitor_data_collection_rule.ingest.immutable_id
-    FSLX_LAW_WORKSPACE_ID  = azurerm_log_analytics_workspace.this.workspace_id
-    FSLX_STORAGE_TARGETS   = jsonencode(local.storage_targets)
-    FSLX_AVD_HOSTPOOL_IDS  = jsonencode(var.avd_host_pool_ids)
-    FSLX_CITRIX_CUSTOMERID = var.citrix_customer_id
-    FSLX_CITRIX_CLIENTID   = var.citrix_client_id
-    FSLX_CITRIX_API_HOST   = var.citrix_api_host
-    FSLX_KEYVAULT_URI      = azurerm_key_vault.this.vault_uri # collector reads citrix-client-secret with its managed identity
+    FSLX_MI_CLIENT_ID       = azurerm_user_assigned_identity.collector.client_id
+    FSLX_LAW_WORKSPACE_ID   = azurerm_log_analytics_workspace.this.workspace_id
+    FSLX_SQL_SERVER         = azurerm_mssql_server.this.fully_qualified_domain_name
+    FSLX_SQL_DATABASE       = azurerm_mssql_database.this.name
+    FSLX_VDA_SCOPES         = jsonencode(var.vda_scope_ids)
+    FSLX_CATALOG_TAG        = var.machine_catalog_tag
+    FSLX_INVENTORY_HOURS    = jsonencode(var.inventory_hours_utc)
+    FSLX_ALLOWED_CLIENT_IPS = join(",", var.allowed_client_ips)
   }
-
 
   tags = var.tags
 }

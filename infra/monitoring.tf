@@ -9,81 +9,41 @@ resource "azurerm_log_analytics_workspace" "this" {
   resource_group_name = azurerm_resource_group.this.name
   location            = azurerm_resource_group.this.location
   sku                 = "PerGB2018"
-  retention_in_days   = var.law_retention_days
+  retention_in_days   = 30 # workspace minimum; the tables below are set to var.history_days
   tags                = var.tags
 }
 
 # ---------------------------------------------------------------------------
-# Custom tables written by the collectors (Logs Ingestion API)
+# Log Analytics holds only what the VDAs send. Everything else is in Azure SQL.
+# Use a dedicated workspace: the retention below also applies to the Event table.
 # ---------------------------------------------------------------------------
 locals {
-  custom_tables = {
-    FSLx_Handles = [
-      { name = "TimeGenerated", type = "datetime" },
-      { name = "Region", type = "string" },
-      { name = "StorageAccount", type = "string" },
-      { name = "Share", type = "string" },
-      { name = "ContainerType", type = "string" },
-      { name = "Path", type = "string" },
-      { name = "UserFolder", type = "string" },
-      { name = "UserSid", type = "string" },
-      { name = "UserSam", type = "string" },
-      { name = "HandleId", type = "string" },
-      { name = "SessionId", type = "string" },
-      { name = "ClientIp", type = "string" },
-      { name = "ClientName", type = "string" },
-      { name = "HostName", type = "string" },
-      { name = "OpenTime", type = "datetime" },
-      { name = "LastReconnectTime", type = "datetime" },
-      { name = "RunId", type = "string" }
-    ]
-    FSLx_Sessions = [
-      { name = "TimeGenerated", type = "datetime" },
-      { name = "Broker", type = "string" },
-      { name = "SessionKey", type = "string" },
-      { name = "SessionState", type = "string" },
-      { name = "UserSam", type = "string" },
-      { name = "UserDomain", type = "string" },
-      { name = "UserUpn", type = "string" },
-      { name = "UserSid", type = "string" },
-      { name = "HostName", type = "string" },
-      { name = "HostIp", type = "string" },
-      { name = "Pool", type = "string" },
-      { name = "StartTime", type = "datetime" },
-      { name = "RunId", type = "string" }
-    ]
-    FSLx_Inventory = [
-      { name = "TimeGenerated", type = "datetime" },
-      { name = "Region", type = "string" },
-      { name = "StorageAccount", type = "string" },
-      { name = "Share", type = "string" },
-      { name = "ContainerType", type = "string" },
-      { name = "UserFolder", type = "string" },
-      { name = "UserSid", type = "string" },
-      { name = "UserSam", type = "string" },
-      { name = "FileName", type = "string" },
-      { name = "IsContainer", type = "boolean" },
-      { name = "SizeBytes", type = "long" },
-      { name = "CreationTime", type = "datetime" },
-      { name = "LastWriteTime", type = "datetime" },
-      { name = "RunId", type = "string" }
-    ]
-    FSLx_Identity = [
-      { name = "TimeGenerated", type = "datetime" },
-      { name = "UserSid", type = "string" },
-      { name = "Found", type = "boolean" },
-      { name = "UserPrincipalName", type = "string" },
-      { name = "DisplayName", type = "string" },
-      { name = "SamAccountName", type = "string" },
-      { name = "AccountEnabled", type = "boolean" },
-      { name = "Source", type = "string" },
-      { name = "RunId", type = "string" }
-    ]
+  agent_tables = {
+    FSLx_AgentHeartbeat = {
+      file = "hb-*.json"
+      columns = {
+        TimeGenerated = "datetime", RunId = "string", Seq = "long", HostFqdn = "string", HostIps = "string", BootTime = "datetime"
+        AgentVersion  = "string", ImageVersion = "string", FslogixVersion = "string", SessionCount = "int", ContainerCount = "int"
+        RunDurationMs = "long", Errors = "string"
+      }
+    }
+    FSLx_AgentContainer = {
+      file = "ctr-*.json"
+      columns = {
+        TimeGenerated   = "datetime", RunId = "string", ContainerType = "string", VhdPath = "string", StorageAccount = "string"
+        Share           = "string", RelPath = "string", UserSid = "string", UserName = "string", WinSessionId = "int"
+        SessionState    = "string", LogonTime = "datetime", AttachTime = "datetime", DiskNumber = "int", IsReadOnly = "boolean"
+        VolumeSizeBytes = "long", VolumeFreeBytes = "long", FslxStatus = "string", FslxError = "string", Source = "string"
+        LoadProfileMs   = "real"
+      }
+    }
   }
+  # Added by the Azure Monitor Agent itself
+  ama_columns = { Computer = "string", FilePath = "string" }
 }
 
-resource "azapi_resource" "custom_table" {
-  for_each  = local.custom_tables
+resource "azapi_resource" "agent_table" {
+  for_each  = local.agent_tables
   type      = "Microsoft.OperationalInsights/workspaces/tables@2022-10-01"
   name      = "${each.key}_CL"
   parent_id = azurerm_log_analytics_workspace.this.id
@@ -91,71 +51,81 @@ resource "azapi_resource" "custom_table" {
   body = {
     properties = {
       plan                 = "Analytics"
-      retentionInDays      = var.law_retention_days
-      totalRetentionInDays = each.key == "FSLx_Inventory" ? var.inventory_total_retention_days : var.law_retention_days
+      retentionInDays      = var.history_days
+      totalRetentionInDays = var.history_days
       schema = {
         name    = "${each.key}_CL"
-        columns = each.value
+        columns = [for n, t in merge(each.value.columns, local.ama_columns) : { name = n, type = t }]
       }
     }
   }
 }
 
+# The FSLogix event logs go to the built-in Event table
+resource "azapi_update_resource" "event_retention" {
+  type      = "Microsoft.OperationalInsights/workspaces/tables@2022-10-01"
+  name      = "Event"
+  parent_id = azurerm_log_analytics_workspace.this.id
+  body = {
+    properties = {
+      retentionInDays      = var.history_days
+      totalRetentionInDays = var.history_days
+    }
+  }
+}
+
 # ---------------------------------------------------------------------------
-# Data collection endpoint + rule for the collectors (Logs Ingestion API)
+# Agent files from the VDAs (Azure Monitor Agent, custom JSON logs)
 # ---------------------------------------------------------------------------
-resource "azurerm_monitor_data_collection_endpoint" "ingest" {
+resource "azurerm_monitor_data_collection_endpoint" "agent" {
   name                          = "dce-${var.name_prefix}"
   resource_group_name           = azurerm_resource_group.this.name
   location                      = azurerm_resource_group.this.location
-  public_network_access_enabled = true # collectors use Entra auth; switch to AMPLS later if required
+  public_network_access_enabled = true # the agent signs in with the VM identity; switch to AMPLS later if required
   tags                          = var.tags
 }
 
-resource "azurerm_monitor_data_collection_rule" "ingest" {
-  name                        = "dcr-${var.name_prefix}-ingest"
-  resource_group_name         = azurerm_resource_group.this.name
-  location                    = azurerm_resource_group.this.location
-  data_collection_endpoint_id = azurerm_monitor_data_collection_endpoint.ingest.id
-  tags                        = var.tags
+resource "azapi_resource" "agent_dcr" {
+  type      = "Microsoft.Insights/dataCollectionRules@2023-03-11"
+  name      = "dcr-${var.name_prefix}-agent"
+  parent_id = azurerm_resource_group.this.id
+  location  = azurerm_resource_group.this.location
+  tags      = var.tags
 
-  destinations {
-    log_analytics {
-      workspace_resource_id = azurerm_log_analytics_workspace.this.id
-      name                  = "law"
-    }
-  }
-
-  dynamic "stream_declaration" {
-    for_each = local.custom_tables
-    content {
-      stream_name = "Custom-${stream_declaration.key}"
-      dynamic "column" {
-        for_each = stream_declaration.value
-        content {
-          name = column.value.name
-          type = column.value.type
+  body = {
+    kind = "Windows"
+    properties = {
+      dataCollectionEndpointId = azurerm_monitor_data_collection_endpoint.agent.id
+      streamDeclarations = {
+        for k, t in local.agent_tables : "Custom-${k}" => {
+          columns = [for n, ty in merge(t.columns, local.ama_columns) : { name = n, type = ty }]
         }
       }
+      dataSources = {
+        logFiles = [for k, t in local.agent_tables : {
+          name         = k
+          streams      = ["Custom-${k}"]
+          format       = "json"
+          filePatterns = ["C:\\ProgramData\\FslxAgent\\logs\\${t.file}"]
+        }]
+      }
+      destinations = { logAnalytics = [{ name = "law", workspaceResourceId = azurerm_log_analytics_workspace.this.id }] }
+      dataFlows = [for k, t in local.agent_tables : {
+        streams      = ["Custom-${k}"]
+        destinations = ["law"]
+        transformKql = "source"
+        outputStream = "Custom-${k}_CL"
+      }]
     }
   }
 
-  dynamic "data_flow" {
-    for_each = local.custom_tables
-    content {
-      streams       = ["Custom-${data_flow.key}"]
-      destinations  = ["law"]
-      output_stream = "Custom-${data_flow.key}_CL"
-      transform_kql = "source"
-    }
-  }
-
-  depends_on = [azapi_resource.custom_table]
+  response_export_values = ["id"]
+  depends_on             = [azapi_resource.agent_table]
 }
 
 # ---------------------------------------------------------------------------
-# FSLogix event log collection from VDAs / session hosts (Azure Monitor Agent)
-# Associate this DCR with the VDA machine catalogs via Azure Policy
+# FSLogix event logs from the VDAs (Azure Monitor Agent)
+# Associate both DCRs with the Citrix machine catalogs via Azure Policy
 # (built-in "Configure Windows machines to be associated with a DCR").
 # ---------------------------------------------------------------------------
 resource "azurerm_monitor_data_collection_rule" "fslogix_events" {

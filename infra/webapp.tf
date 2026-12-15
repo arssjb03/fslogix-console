@@ -9,7 +9,7 @@ locals {
 }
 
 resource "azuread_application" "portal" {
-  display_name     = "FSLogix Admin Portal"
+  display_name     = "FSLogix Console"
   sign_in_audience = "AzureADMyOrg"
   owners           = [data.azurerm_client_config.current.object_id]
 
@@ -17,7 +17,7 @@ resource "azuread_application" "portal" {
     id                   = random_uuid.role_reader.result
     allowed_member_types = ["User"]
     display_name         = "Portal Reader"
-    description          = "Read-only access to the FSLogix Admin Portal."
+    description          = "Read-only access to the FSLogix Console."
     value                = "Portal.Reader"
     enabled              = true
   }
@@ -58,16 +58,6 @@ resource "azuread_app_role_assignment" "readers" {
   app_role_id         = random_uuid.role_reader.result
   principal_object_id = var.portal_reader_group_object_id
   resource_object_id  = azuread_service_principal.portal.object_id
-}
-
-resource "azuread_application_password" "easyauth" {
-  application_id = azuread_application.portal.id
-  display_name   = "easyauth"
-  end_date       = timeadd(timestamp(), "8760h") # rotate yearly
-
-  lifecycle {
-    ignore_changes = [end_date]
-  }
 }
 
 # ---------------------------------------------------------------------------
@@ -113,9 +103,9 @@ resource "azurerm_linux_web_app" "portal" {
 
   app_settings = {
     LogAnalytics__WorkspaceId                = azurerm_log_analytics_workspace.this.workspace_id
-    Thresholds__StaleDays                    = tostring(var.stale_days)
-    Thresholds__OversizedGB                  = tostring(var.oversized_gb)
-    MICROSOFT_PROVIDER_AUTHENTICATION_SECRET = azuread_application_password.easyauth.value
+    Sql__Server                              = azurerm_mssql_server.this.fully_qualified_domain_name
+    Sql__Database                            = azurerm_mssql_database.this.name
+    MICROSOFT_PROVIDER_AUTHENTICATION_SECRET = "@Microsoft.KeyVault(VaultName=${azurerm_key_vault.this.name};SecretName=easyauth-client-secret)"
     WEBSITE_RUN_FROM_PACKAGE                 = "1"
   }
 

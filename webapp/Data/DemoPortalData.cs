@@ -51,7 +51,7 @@ public sealed class DemoPortalData : IPortalData
 
             if (idle < 30 && i % 4 != 0)
             {
-                var broker = i % 4 == 0 ? "AVD" : "CitrixDaaS";
+                const string broker = "CitrixDaaS";
                 var host = $"vda-{region[..3]}-{rnd.Next(1, 40):00}";
                 var health = i % 19 == 0 ? "Orphaned lock" : i % 25 == 0 ? "Lock on other host" : "OK";
                 var open = now.AddMinutes(-rnd.Next(5, 480));
@@ -59,14 +59,14 @@ public sealed class DemoPortalData : IPortalData
                 {
                     _live.Add([health, region, type, sam, $"{sam}@contoso.com", host, $"10.{i % 3 + 10}.4.{rnd.Next(10, 250)}",
                         health == "Orphaned lock" ? null : broker, health == "Orphaned lock" ? null : "Active",
-                        health == "Orphaned lock" ? null : (broker == "AVD" ? "hp-avd-prod" : "DG-Win11-Std"),
+                        health == "Orphaned lock" ? null : "CAT-MS-STD",
                         open, (long)(now - open).TotalMinutes, $"{sid}_{sam}/{type}_{sam}.VHDX", acct,
                         type == "Profile" ? "profiles" : "odfc", sid]);
                 }
             }
         }
-        _noHandle.Add(["CitrixDaaS", "user777", "user777@contoso.com", "vda-wes-12", "Active", "DG-Win11-Std", now.AddMinutes(-42)]);
-        _noHandle.Add(["AVD", "user778", "user778@contoso.com", "avd-eas-03", "Disconnected", "hp-avd-prod", now.AddMinutes(-190)]);
+        _noHandle.Add(["CitrixDaaS", "user777", "user777@contoso.com", "vda-wes-12", "Active", "CAT-MS-STD", now.AddMinutes(-42)]);
+        _noHandle.Add(["CitrixDaaS", "user778", "user778@contoso.com", "vda-eas-03", "Disconnected", "CAT-MS-STD", now.AddMinutes(-190)]);
     }
 
     public bool IsDemo => true;
@@ -111,13 +111,11 @@ public sealed class DemoPortalData : IPortalData
             [[(long)live.Count, (long)live.Count(r => (string)r[0]! != "OK"), 3L, (long)withVhd.Count,
               Math.Round(withVhd.Sum(c => (double)c[6]!)), (long)_containers.Count(c => ((string)c[12]!).Contains("Stale"))]]);
 
-        var byRegion = Make(["Region", "Attached", "Citrix", "AVD", "Orphaned", "Containers", "SizeGB", "Stale"],
+        var byRegion = Make(["Region", "Attached", "Orphaned", "Containers", "SizeGB", "Stale"],
             Regions.Select(reg => new object?[]
             {
                 reg,
                 (long)live.Count(r => (string)r[1]! == reg),
-                (long)live.Count(r => (string)r[1]! == reg && (string?)r[7] == "CitrixDaaS"),
-                (long)live.Count(r => (string)r[1]! == reg && (string?)r[7] == "AVD"),
                 (long)live.Count(r => (string)r[1]! == reg && (string)r[0]! != "OK"),
                 (long)_containers.Count(c => (string)c[0]! == reg),
                 Math.Round(_containers.Where(c => (string)c[0]! == reg).Sum(c => (double)c[6]!)),

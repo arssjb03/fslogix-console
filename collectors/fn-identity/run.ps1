@@ -1,58 +1,46 @@
 param($Timer)
 <#
-    fn-identity — daily at 03:30 UTC (after inventory).
-    Resolves container owner SIDs to Entra users via Microsoft Graph
-    (onPremisesSecurityIdentifier). Unresolved SIDs are recorded with Found = false:
-    either the account is deleted, or it lives in a domain that is not synced to Entra.
+    fn-identity - daily at 03:30 UTC. Resolves container owners (SIDs) in Microsoft Graph.
+    Enabled / Disabled : found in Entra.
+    NotFound           : not in Entra, although other accounts of the same domain are.
+    Unknown            : the lookup failed, or no account of that domain is in Entra (the domain is not synced).
 #>
 $runId = New-FslxRunId
-$now = [DateTime]::UtcNow.ToString('o')
-
-$sids = @(Invoke-FslxLawQuery -Timespan 'P2D' -Query @'
-FSLx_Inventory_CL
-| where TimeGenerated > ago(2d) and isnotempty(UserSid)
-| distinct UserSid
-'@ | ForEach-Object UserSid)
-
+$started = [DateTime]::UtcNow
+$sids = @(Invoke-FslxSql "SELECT DISTINCT UserSid FROM inv.Container WHERE State = 'Active' AND UserSid IS NOT NULL" | ForEach-Object UserSid)
 Write-Information "Resolving $($sids.Count) SIDs"
 if ($sids.Count -eq 0) { return }
 
-$graphToken = Get-FslxToken -Resource 'https://graph.microsoft.com'
-$records = [System.Collections.Generic.List[object]]::new()
+$domainOf = { param($sid) $sid.Substring(0, $sid.LastIndexOf('-')) }
+$out = [System.Collections.Generic.List[object]]::new()
+$synced = [System.Collections.Generic.HashSet[string]]::new()
+$failures = 0
 
-# Graph JSON batching: 20 requests per call
 for ($i = 0; $i -lt $sids.Count; $i += 20) {
-    $chunk = $sids[$i..([math]::Min($i + 19, $sids.Count - 1))]
-    $requests = for ($j = 0; $j -lt $chunk.Count; $j++) {
-        @{
-            id     = "$j"
-            method = 'GET'
-            url    = "/users?`$filter=onPremisesSecurityIdentifier eq '$($chunk[$j])'&`$select=userPrincipalName,displayName,accountEnabled,onPremisesSamAccountName"
-        }
-    }
+    $chunk = @($sids[$i..([math]::Min($i + 19, $sids.Count - 1))])
+    $answer = @{}
     try {
-        $resp = Invoke-FslxRest -Method Post -Uri 'https://graph.microsoft.com/v1.0/$batch' `
-            -Headers @{ Authorization = "Bearer $graphToken" } `
-            -Body (@{ requests = @($requests) } | ConvertTo-Json -Depth 5)
-
-        foreach ($r in $resp.responses) {
-            $sid = $chunk[[int]$r.id]
-            $u = if ($r.status -eq 200) { @($r.body.value)[0] } else { $null }
-            $records.Add([ordered]@{
-                TimeGenerated     = $now
-                UserSid           = $sid
-                Found             = [bool]$u
-                UserPrincipalName = $u.userPrincipalName
-                DisplayName       = $u.displayName
-                SamAccountName    = $u.onPremisesSamAccountName
-                AccountEnabled    = if ($u) { [bool]$u.accountEnabled } else { $null }
-                Source            = 'EntraGraph'
-                RunId             = $runId
-            })
-            if ($r.status -ne 200) { Write-Warning "Graph lookup for $sid returned $($r.status)" }
+        $requests = for ($j = 0; $j -lt $chunk.Count; $j++) {
+            @{ id = "$j"; method = 'GET'; url = "/users?`$filter=onPremisesSecurityIdentifier eq '$($chunk[$j])'&`$select=userPrincipalName,displayName,accountEnabled,onPremisesSamAccountName,onPremisesDomainName" }
         }
+        $resp = Invoke-FslxRest -Method Post -Uri "$(Get-FslxEndpoint Graph)/v1.0/`$batch" -Body (@{ requests = @($requests) } | ConvertTo-Json -Depth 5) `
+            -Headers @{ Authorization = "Bearer $(Get-FslxToken -Resource 'https://graph.microsoft.com')" }
+        foreach ($r in $resp.responses) { $answer[[int]$r.id] = $r }
     }
-    catch { Write-Error "Graph batch starting at $i failed: $($_.Exception.Message)" -ErrorAction Continue }
-}
+    catch { Write-Warning "Graph batch at $i failed: $($_.Exception.Message)" }
 
-Send-FslxLog -Stream 'Custom-FSLx_Identity' -Records $records.ToArray()
+    for ($j = 0; $j -lt $chunk.Count; $j++) {
+        $r = $answer[$j]; $u = $null; $status = 'Unknown'
+        if ($r -and $r.status -eq 200) {
+            $u = @($r.body.value) | Select-Object -First 1
+            if ($u) { $status = if ($u.accountEnabled) { 'Enabled' } else { 'Disabled' }; $null = $synced.Add((& $domainOf $chunk[$j])) } else { $status = 'NotFound' }
+        }
+        else { $failures++ }
+        $out.Add([pscustomobject]@{ sid = $chunk[$j]; domain = $u.onPremisesDomainName; sam = $u.onPremisesSamAccountName; upn = $u.userPrincipalName; name = $u.displayName; status = $status })
+    }
+}
+foreach ($o in $out) { if ($o.status -eq 'NotFound' -and -not $synced.Contains((& $domainOf $o.sid))) { $o.status = 'Unknown' } }
+
+Invoke-FslxSql -Procedure inv.SaveOwners -Parameters @{ Rows = ConvertTo-FslxJson $out.ToArray() }
+foreach ($s in Get-FslxShare) { Invoke-FslxSql -Procedure inv.RefreshInventoryFindings -Parameters @{ ShareId = $s.ShareId } }
+Save-FslxJobRun -RunId $runId -Job 'fn-identity' -Started $started -Status $(if ($failures) { 'Partial' } else { 'Ok' }) -Metrics @{ sids = $sids.Count; failedLookups = $failures; unknown = @($out | Where-Object status -eq 'Unknown').Count }

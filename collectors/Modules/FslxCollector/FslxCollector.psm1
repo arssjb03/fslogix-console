@@ -1,11 +1,11 @@
 #Requires -Version 7.4
 <#
-    FslxCollector — shared helpers for the FSLogix Admin Portal collectors.
+    FslxCollector - shared helpers for the FSLogix Console collectors (design v0.5).
     No Az modules: everything is plain REST with managed-identity tokens, which keeps
     cold starts fast on Flex Consumption and keeps the code readable for the team.
 
     All functions are READ-ONLY against FSLogix storage. Nothing here can write,
-    delete or close handles.
+    delete or close handles. Results go to Azure SQL, agent data comes from Log Analytics.
 #>
 
 Set-StrictMode -Version Latest
@@ -59,15 +59,17 @@ function Invoke-FslxRest {
         [int]$MaxRetries = 4
     )
     for ($attempt = 0; ; $attempt++) {
+        $status = $null
         try {
             $params = @{ Uri = $Uri; Method = $Method; Headers = $Headers; ContentType = $ContentType; ErrorAction = 'Stop' }
             if ($null -ne $Body) { $params.Body = $Body }
             return Invoke-RestMethod @params
         }
         catch {
-            $status = $null
-            if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
-            $retryable = $status -in 408, 429, 500, 502, 503, 504
+            # No response at all (DNS, reset connection) counts as transient too
+            $resp = if ($_.Exception.PSObject.Properties['Response']) { $_.Exception.Response }
+            $status = if ($resp) { [int]$resp.StatusCode } else { 0 }
+            $retryable = $status -in 0, 408, 429, 500, 502, 503, 504
             if (-not $retryable -or $attempt -ge $MaxRetries) { throw }
             $delay = [math]::Min(30, [math]::Pow(2, $attempt + 1))
             Write-Warning "HTTP $status on $Method $Uri — retry $($attempt + 1)/$MaxRetries in ${delay}s"
@@ -77,15 +79,32 @@ function Invoke-FslxRest {
 }
 
 # ---------------------------------------------------------------------------
+# Endpoints (the defaults are Azure public cloud; overridden only by the tests)
+# ---------------------------------------------------------------------------
+function Get-FslxEndpoint {
+    param([Parameter(Mandatory)][ValidateSet('Files', 'Arm', 'Logs', 'Graph')][string]$Name, [string]$Account)
+    $default = @{
+        Files = 'https://{0}.file.core.windows.net'; Arm = 'https://management.azure.com'
+        Logs  = 'https://api.loganalytics.io';       Graph = 'https://graph.microsoft.com'
+    }[$Name]
+    $custom = [Environment]::GetEnvironmentVariable("FSLX_ENDPOINT_$($Name.ToUpper())")
+    $value = if ($custom) { $custom } else { $default }
+    $value -f $Account
+}
+
+# ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-function Get-FslxStorageTarget {
-    <# .SYNOPSIS Returns the storage account/share list from FSLX_STORAGE_TARGETS (set by Terraform). #>
-    [CmdletBinding()]
-    param()
-    if (-not $env:FSLX_STORAGE_TARGETS) { throw 'FSLX_STORAGE_TARGETS is not set' }
-    $targets = $env:FSLX_STORAGE_TARGETS | ConvertFrom-Json
-    $targets | Where-Object { $_.account -notmatch '^<' -and $_.share -notmatch '^<' }
+function Get-FslxShare {
+    <# .SYNOPSIS Shares in scope, from cfg.StorageShare. #>
+    Invoke-FslxSql 'SELECT ShareId, Region, StorageAccount, ShareName, ContainerType FROM cfg.StorageShare WHERE InScope = 1 ORDER BY ShareId'
+}
+
+function Get-FslxSetting {
+    <# .SYNOPSIS Thresholds from cfg.Setting as a hashtable of numbers. #>
+    $h = @{}
+    foreach ($r in Invoke-FslxSql 'SELECT Name, Value FROM cfg.Setting') { $h[$r.Name] = [double]$r.Value }
+    $h
 }
 
 function New-FslxRunId { [guid]::NewGuid().ToString() }
@@ -148,7 +167,7 @@ function Get-FslxShareHandle {
     )
     $marker = $null
     do {
-        $uri = "https://$Account.file.core.windows.net/$Share/?comp=listhandles&maxresults=5000"
+        $uri = "$(Get-FslxEndpoint Files $Account)/$Share/?comp=listhandles&maxresults=5000"
         if ($marker) { $uri += "&marker=$([uri]::EscapeDataString($marker))" }
         $headers = Get-FslxFileHeaders
         $headers['x-ms-recursive'] = 'true'
@@ -160,7 +179,6 @@ function Get-FslxShareHandle {
                 [pscustomobject]@{
                     HandleId          = [string]$h.HandleId
                     Path              = [string]$h.Path
-                    SessionId         = [string]$h.SessionId
                     ClientIp          = ([string]$h.ClientIp -split ':')[0]
                     ClientName        = if ($h.PSObject.Properties['ClientName']) { [string]$h.ClientName } else { $null }
                     OpenTime          = [string]$h.OpenTime
@@ -183,7 +201,7 @@ function Get-FslxDirectoryListing {
         [string]$Directory = ''
     )
     $marker = $null
-    $base = "https://$Account.file.core.windows.net/$Share"
+    $base = "$(Get-FslxEndpoint Files $Account)/$Share"
     if ($Directory) {
         $encoded = (($Directory -split '/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
         $base = "$base/$encoded"
@@ -217,85 +235,58 @@ function Get-FslxDirectoryListing {
 }
 
 # ---------------------------------------------------------------------------
-# Resource Graph: VDA private IP -> VM name
+# Resource Graph: the Citrix VDAs that should be reporting
 # ---------------------------------------------------------------------------
-function Get-FslxIpToHostMap {
-    [CmdletBinding()]
-    param()
-    $query = @'
-resources
-| where type =~ 'microsoft.network/networkinterfaces'
-| where isnotempty(properties.virtualMachine.id)
-| mv-expand ipconfig = properties.ipConfigurations
-| project ip = tostring(ipconfig.properties.privateIPAddress),
-          vm = tolower(tostring(split(tostring(properties.virtualMachine.id), '/')[8]))
-| where isnotempty(ip)
-'@
-    $map = @{}
-    $skipToken = $null
-    do {
-        $body = @{ query = $query; options = @{ '$top' = 1000 } }
-        if ($skipToken) { $body.options['$skipToken'] = $skipToken }
-        $resp = Invoke-FslxRest -Method Post `
-            -Uri 'https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01' `
-            -Headers @{ Authorization = "Bearer $(Get-FslxToken -Resource 'https://management.azure.com')" } `
-            -Body ($body | ConvertTo-Json -Depth 5)
-        foreach ($row in $resp.data) { $map[$row.ip] = $row.vm }
-        $skipToken = if ($resp.PSObject.Properties['$skipToken']) { $resp.'$skipToken' } else { $null }
-    } while ($skipToken)
-    $map
-}
-
-# ---------------------------------------------------------------------------
-# Log Analytics: ingestion + query
-# ---------------------------------------------------------------------------
-function Send-FslxLog {
+function Get-FslxVda {
     <#
-    .SYNOPSIS  Uploads records to a custom stream via the Logs Ingestion API in ~900 KB batches.
-    .PARAMETER Stream  e.g. Custom-FSLx_Handles
+    .SYNOPSIS  VMs in the configured VDA scopes with power state, private IPs and machine catalog.
+    .DESCRIPTION Scopes come from FSLX_VDA_SCOPES (subscription or resource group IDs). Only Citrix VDAs belong there.
+                 The catalog is read from the tag named in FSLX_CATALOG_TAG; without it, the resource group name is used.
     #>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$Stream,
-        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Records
-    )
-    if ($Records.Count -eq 0) { Write-Information "No records for $Stream"; return }
-
-    $uri = '{0}/dataCollectionRules/{1}/streams/{2}?api-version=2023-01-01' -f `
-        $env:FSLX_DCE_ENDPOINT.TrimEnd('/'), $env:FSLX_DCR_IMMUTABLE_ID, $Stream
-    $maxBytes = 900KB
-
-    # Build batches first, then send each one
-    $batches = [System.Collections.Generic.List[object]]::new()
-    $current = [System.Collections.Generic.List[object]]::new()
-    $currentBytes = 0
-    foreach ($r in $Records) {
-        $size = [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $r -Depth 5 -Compress)) + 1
-        if ($current.Count -gt 0 -and ($currentBytes + $size) -gt $maxBytes) {
-            $batches.Add($current.ToArray())
-            $current = [System.Collections.Generic.List[object]]::new()
-            $currentBytes = 0
-        }
-        $current.Add($r)
-        $currentBytes += $size
-    }
-    if ($current.Count -gt 0) { $batches.Add($current.ToArray()) }
-
-    foreach ($b in $batches) {
-        $json = ConvertTo-Json -InputObject @($b) -Depth 5 -Compress
-        $null = Invoke-FslxRest -Method Post -Uri $uri -Body ([Text.Encoding]::UTF8.GetBytes($json)) `
-            -Headers @{ Authorization = "Bearer $(Get-FslxToken -Resource 'https://monitor.azure.com')" }
-    }
-    Write-Information ("Sent {0} records to {1} in {2} batch(es)" -f $Records.Count, $Stream, $batches.Count)
+    param()
+    $scopes = @($env:FSLX_VDA_SCOPES | ConvertFrom-Json)
+    if ($scopes.Count -eq 0) { throw 'FSLX_VDA_SCOPES is empty' }
+    $scopeFilter = ($scopes | ForEach-Object { "id startswith '$($_.TrimEnd('/').Replace("'", "''"))/'" }) -join ' or '
+    $tag = if ($env:FSLX_CATALOG_TAG) { $env:FSLX_CATALOG_TAG.Replace("'", "''") } else { 'MachineCatalog' }
+    $query = @"
+resources
+| where type =~ 'microsoft.compute/virtualmachines' and ($scopeFilter)
+| project vmId = tolower(id), host = tolower(tostring(coalesce(properties.osProfile.computerName, name))), region = location,
+          power = tostring(split(tostring(properties.extended.instanceView.powerState.code), '/')[1]),
+          catalog = tostring(coalesce(tags['$tag'], resourceGroup))
+| join kind=leftouter (
+    resources
+    | where type =~ 'microsoft.network/networkinterfaces' and isnotempty(properties.virtualMachine.id)
+    | mv-expand ipc = properties.ipConfigurations
+    | summarize ips = strcat_array(make_set(tostring(ipc.properties.privateIPAddress)), ';') by vmId = tolower(tostring(properties.virtualMachine.id))
+  ) on vmId
+| project host, region, power, catalog, ips
+| order by host asc
+"@
+    $skipToken = $null
+    do {
+        $body = @{ query = $query; options = @{ '$top' = 1000; resultFormat = 'objectArray' } }
+        if ($skipToken) { $body.options['$skipToken'] = $skipToken }
+        $resp = Invoke-FslxRest -Method Post `
+            -Uri "$(Get-FslxEndpoint Arm)/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01" `
+            -Headers @{ Authorization = "Bearer $(Get-FslxToken -Resource 'https://management.azure.com')" } `
+            -Body ($body | ConvertTo-Json -Depth 5)
+        foreach ($row in $resp.data) { $row }
+        $skipToken = if ($resp.PSObject.Properties['$skipToken']) { $resp.'$skipToken' } else { $null }
+    } while ($skipToken)
 }
 
+# ---------------------------------------------------------------------------
+# Log Analytics: query only
+# ---------------------------------------------------------------------------
 function Invoke-FslxLawQuery {
     <# .SYNOPSIS Runs a KQL query against the portal workspace and returns objects. #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Query, [string]$Timespan = 'P2D')
 
     $resp = Invoke-FslxRest -Method Post `
-        -Uri "https://api.loganalytics.io/v1/workspaces/$($env:FSLX_LAW_WORKSPACE_ID)/query" `
+        -Uri "$(Get-FslxEndpoint Logs)/v1/workspaces/$($env:FSLX_LAW_WORKSPACE_ID)/query" `
         -Headers @{ Authorization = "Bearer $(Get-FslxToken -Resource 'https://api.loganalytics.io')" } `
         -Body (@{ query = $Query; timespan = $Timespan } | ConvertTo-Json)
     $table = $resp.tables[0]
@@ -307,14 +298,77 @@ function Invoke-FslxLawQuery {
 }
 
 # ---------------------------------------------------------------------------
-# Key Vault
+# Azure SQL
 # ---------------------------------------------------------------------------
-function Get-FslxSecret {
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Name)
-    $vault = $env:FSLX_KEYVAULT_URI.TrimEnd('/')
-    $uri = "$vault/secrets/$Name`?api-version=7.4"
-    (Invoke-FslxRest -Uri $uri -Headers @{ Authorization = "Bearer $(Get-FslxToken -Resource 'https://vault.azure.net')" }).value
+function Invoke-FslxSql {
+    <#
+    .SYNOPSIS  Runs a query or stored procedure with the managed identity and returns rows as objects.
+    .EXAMPLE   Invoke-FslxSql -Procedure inv.SaveHosts -Parameters @{ Rows = $json }
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Query')]
+    param(
+        [Parameter(Mandatory, Position = 0, ParameterSetName = 'Query')][string]$Query,
+        [Parameter(Mandatory, ParameterSetName = 'Procedure')][string]$Procedure,
+        [hashtable]$Parameters = @{},
+        [int]$TimeoutSeconds = 300
+    )
+    for ($attempt = 0; ; $attempt++) {
+        $cn = [System.Data.SqlClient.SqlConnection]::new()
+        try {
+            if ($env:FSLX_SQL_CONNECTION) { $cn.ConnectionString = $env:FSLX_SQL_CONNECTION }   # local tests only
+            else {
+                $cn.ConnectionString = "Server=tcp:$($env:FSLX_SQL_SERVER),1433;Database=$($env:FSLX_SQL_DATABASE);Encrypt=True;TrustServerCertificate=False;Connect Timeout=30;Application Name=fslx-collector"
+                $cn.AccessToken = Get-FslxToken -Resource 'https://database.windows.net/'
+            }
+            $cn.Open()
+            $cmd = $cn.CreateCommand()
+            $cmd.CommandTimeout = $TimeoutSeconds
+            if ($Procedure) { $cmd.CommandType = 'StoredProcedure'; $cmd.CommandText = $Procedure } else { $cmd.CommandText = $Query }
+            foreach ($k in $Parameters.Keys) {
+                $v = $Parameters[$k]
+                if ($v -is [string]) { $cmd.Parameters.Add("@$k", [System.Data.SqlDbType]::NVarChar, -1).Value = $v }
+                else { $null = $cmd.Parameters.AddWithValue("@$k", $(if ($null -eq $v) { [DBNull]::Value } else { $v })) }
+            }
+            $reader = $cmd.ExecuteReader()
+            while ($reader.Read()) {
+                $o = [ordered]@{}
+                for ($i = 0; $i -lt $reader.FieldCount; $i++) { $o[$reader.GetName($i)] = if ($reader.IsDBNull($i)) { $null } else { $reader.GetValue($i) } }
+                [pscustomobject]$o
+            }
+            $reader.Close()
+            return
+        }
+        catch {
+            $ex = $_.Exception; while ($ex -and $ex -isnot [System.Data.SqlClient.SqlException]) { $ex = $ex.InnerException }
+            # Deadlock, throttling, failover, timeout. Every procedure is safe to run again.
+            if ($ex -and $ex.Number -in -2, 1205, 4060, 10928, 10929, 40197, 40501, 40613, 49918, 49919, 49920 -and $attempt -lt 4) {
+                Write-Warning "SQL error $($ex.Number), retry $($attempt + 1)/4"; Start-Sleep -Seconds ([math]::Pow(2, $attempt + 1)); continue
+            }
+            throw
+        }
+        finally { $cn.Dispose() }
+    }
+}
+
+function ConvertTo-FslxJson {
+    <# .SYNOPSIS Always a JSON array, also for no rows or one row. #>
+    param([AllowNull()][AllowEmptyCollection()][object[]]$Rows)
+    if (-not $Rows -or $Rows.Count -eq 0) { return '[]' }
+    ConvertTo-Json -InputObject @($Rows) -Depth 6 -Compress
+}
+
+function Save-FslxJobRun {
+    param([guid]$RunId, [int]$ShareId = 0, [string]$Job, [datetime]$Started, [ValidateSet('Ok', 'Partial', 'Indeterminate', 'Failed')][string]$Status, [hashtable]$Metrics = @{})
+    Invoke-FslxSql -Procedure inv.SaveJobRun -Parameters @{ RunId = $RunId; ShareId = $ShareId; Job = $Job; StartedUtc = $Started; Status = $Status; Metrics = ($Metrics | ConvertTo-Json -Compress) }
+}
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+function ConvertTo-FslxRelPath {
+    <# .SYNOPSIS The join key: share-relative, lower case, forward slashes. #>
+    param([AllowEmptyString()][string]$Path)
+    $Path.Replace('\', '/').Trim('/').ToLowerInvariant()
 }
 
 function ConvertTo-FslxUtc {
@@ -324,6 +378,9 @@ function ConvertTo-FslxUtc {
     catch { $null }
 }
 
-Export-ModuleMember -Function Get-FslxToken, Invoke-FslxRest, Get-FslxStorageTarget, New-FslxRunId,
-    ConvertFrom-FslxFolderName, Get-FslxShareHandle, Get-FslxDirectoryListing, Get-FslxIpToHostMap,
-    Send-FslxLog, Invoke-FslxLawQuery, Get-FslxSecret, ConvertTo-FslxUtc
+# Lock classification rules
+. "$PSScriptRoot/Classify.ps1"
+
+Export-ModuleMember -Function Get-FslxRegionGate, Get-FslxLockFinding, Get-FslxKey, Get-FslxToken, Get-FslxEndpoint, Invoke-FslxRest, Get-FslxShare, Get-FslxSetting, New-FslxRunId,
+    ConvertFrom-FslxFolderName, ConvertTo-FslxRelPath, Get-FslxShareHandle, Get-FslxDirectoryListing, Get-FslxVda,
+    Invoke-FslxLawQuery, Invoke-FslxSql, ConvertTo-FslxJson, Save-FslxJobRun, ConvertTo-FslxUtc
