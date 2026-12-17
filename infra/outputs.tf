@@ -15,10 +15,6 @@ output "web_app_internal_url" {
   value       = "https://${azurerm_linux_web_app.portal.default_hostname}"
 }
 
-output "key_vault_name" {
-  value = azurerm_key_vault.this.name
-}
-
 output "log_analytics_workspace_id" {
   value = azurerm_log_analytics_workspace.this.workspace_id
 }

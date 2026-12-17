@@ -1,5 +1,5 @@
 /* ============================================================================
-   FSLogix Console - Azure SQL schema v0.5
+   FSLogix Console - Azure SQL schema v1.0
    Target: Azure SQL Database (S1), Entra-only authentication.
 
    What lives here : everything the collectors and the portal write.
@@ -7,7 +7,8 @@
                      can only deliver those to Log Analytics.
 
    All times are UTC. Run once on an empty database.
-   In iteration 1 the action tables exist but every action type is disabled.
+   Release 1 is read-only: the action tables exist but every action type is disabled.
+   Release 2 switches on CloseHandle, Reset and Restore. Release 3 switches on Archive.
    ============================================================================ */
 SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON;
 GO
@@ -33,7 +34,17 @@ INSERT cfg.Setting (Name, Value, Note) VALUES
  ('CloseAfterMisses',    '2',  'Reconcile runs without the finding before it is closed'),
  ('MinCoveragePct',      '90', 'Below this agent coverage a region raises no new lock exceptions'),
  ('MaxHeartbeatAgeMin',  '10', 'Above this median heartbeat age a region raises no new lock exceptions'),
- ('GoneAfterMisses',     '2',  'Complete inventory runs without the file before it is marked Gone');
+ ('MinSilentVdas',       '2',  'A region is held back for low coverage only when at least this many VDAs are silent'),
+ ('GoneAfterMisses',     '2',  'Complete inventory runs without the file before it is marked Gone'),
+ ('ActionsTestUsersOnly','1',  'Release 2: 1 = actions run only for the users in cfg.TestUser. Set to 0 when testing is signed off'),
+ ('FlagOutsideChanges',  '0',  'Release 2: 1 = raise an exception when a container is reset or removed outside the console'),
+ ('OutsideChangeDays',   '7',  'How long such an exception stays open');
+
+/* F2.8: the only users an action may touch while ActionsTestUsersOnly is 1. Maintained by a database administrator. */
+CREATE TABLE cfg.TestUser (
+    UserSid     varchar(184)   NOT NULL CONSTRAINT PK_TestUser PRIMARY KEY,
+    Note        nvarchar(200)  NOT NULL
+);
 
 /* One row per class of data, so audit can be changed without touching the rest. */
 CREATE TABLE cfg.Retention (
@@ -42,8 +53,8 @@ CREATE TABLE cfg.Retention (
     Note        nvarchar(300)  NULL
 );
 INSERT cfg.Retention (DataClass, KeepDays, Note) VALUES
- ('History',    7, 'Daily sizes, job runs, closed exceptions, hosts and containers that are gone'),
- ('Audit',     90, 'Actions and audit events. An action and its events expire together, after the last event'),
+ ('History',   30, 'Daily sizes, job runs, closed exceptions, hosts and containers that are gone'),
+ ('Audit',    180, 'Actions and audit events. An action and its events expire together, after the last event'),
  ('Quarantine', 7, 'How long a reset or archived container can be restored before it is deleted');
 
 CREATE TABLE cfg.StorageShare (
@@ -82,6 +93,8 @@ CREATE TABLE inv.Container (
     MissedRuns  int            NOT NULL CONSTRAINT DF_Container_Missed DEFAULT 0,
     FirstSeenUtc datetime2(0)  NOT NULL,
     LastSeenUtc datetime2(0)   NOT NULL,
+    OutsideChange varchar(10)  NULL CONSTRAINT CK_Container_Outside CHECK (OutsideChange IN ('Replaced','Removed')),  -- F2.9: changed without a console action
+    OutsideChangeUtc datetime2(0) NULL,        -- when inventory noticed it
     CONSTRAINT UQ_Container UNIQUE (ShareId, RelPath)
 );
 CREATE INDEX IX_Container_Sid ON inv.Container (UserSid);
@@ -95,11 +108,28 @@ CREATE TABLE inv.ContainerDaily (
 );
 CREATE INDEX IX_Daily_Day ON inv.ContainerDaily (DayUtc) INCLUDE (SizeBytes);
 
-CREATE TABLE inv.Host (                        -- running Citrix VDAs expected to report (Resource Graph + heartbeat)
+/* F1.2: every open lock as fn-reconcile last saw it. Replaced per share on every run, so it holds no history. */
+CREATE TABLE inv.Lock (
+    ShareId     int            NOT NULL CONSTRAINT FK_Lock_Share REFERENCES cfg.StorageShare,
+    RelPath     nvarchar(400)  NOT NULL,
+    ClientIp    varchar(45)    NOT NULL,
+    UserSid     varchar(184)   NULL,
+    HostName    varchar(64)    NULL,           -- NULL = the address does not belong to a known VDA
+    PowerState  varchar(20)    NULL,
+    OpenedUtc   datetime2(0)   NOT NULL,       -- oldest handle
+    Handles     int            NOT NULL,
+    Health      varchar(30)    NOT NULL,       -- OK, SIGNING_IN, NOT_VERIFIED (no agent on that VDA yet), IGNORED or an exception class
+    CheckedUtc  datetime2(0)   NOT NULL,
+    CONSTRAINT PK_Lock PRIMARY KEY (ShareId, RelPath, ClientIp)
+);
+CREATE INDEX IX_Lock_Sid ON inv.Lock (UserSid);
+
+CREATE TABLE inv.Host (                        -- Citrix VDAs seen running (Resource Graph + heartbeat)
     HostName    varchar(64)    NOT NULL CONSTRAINT PK_Host PRIMARY KEY,
     Region      varchar(30)    NOT NULL,
     Catalog     nvarchar(128)  NULL,
     PowerState  varchar(20)    NULL,
+    Ips         varchar(400)   NULL,           -- last known addresses: proves that a lock came from a VDA that is now deleted
     AgentVersion varchar(30)   NULL,
     ImageVersion nvarchar(64)  NULL,
     LastHeartbeatUtc datetime2(0) NULL,
@@ -144,7 +174,7 @@ GO
 /* ------------------------------------------------- actions and audit (ops) -- */
 CREATE TABLE ops.ActionType (
     ActionType    varchar(20)  NOT NULL CONSTRAINT PK_ActionType PRIMARY KEY,
-    Enabled       bit          NOT NULL CONSTRAINT DF_AT_Enabled DEFAULT 0,      -- the Phase 2 switch
+    Enabled       bit          NOT NULL CONSTRAINT DF_AT_Enabled DEFAULT 0,      -- the Release 2 and 3 switch
     NeedsApproval bit          NOT NULL,
     NeedsTicket   bit          NOT NULL,
     ExpiresMinutes int         NOT NULL,       -- an old request must not run against a changed world
@@ -237,9 +267,15 @@ BEGIN
         THROW 50010, 'Inventory listed no containers on a share that had some. Run ignored.', 1;
 
     BEGIN TRAN;
+        /* A newer creation time at the same path = the container was replaced. If the console did it, there is a quarantine
+           row since the last listing. Otherwise somebody did it outside the console. */
         UPDATE c SET SizeBytes = r.size, LastWriteUtc = r.lastWrite, CreatedUtc = r.created, UserSid = r.sid,
-                     VhdCount = r.vhdCount, State = 'Active', MissedRuns = 0, LastSeenUtc = @NowUtc
+                     VhdCount = r.vhdCount, State = 'Active', MissedRuns = 0, LastSeenUtc = @NowUtc,
+                     OutsideChange    = CASE WHEN x.replaced = 1 THEN 'Replaced' WHEN c.State = 'Gone' THEN NULL ELSE c.OutsideChange END,
+                     OutsideChangeUtc = CASE WHEN x.replaced = 1 THEN @NowUtc    WHEN c.State = 'Gone' THEN NULL ELSE c.OutsideChangeUtc END
         FROM inv.Container c JOIN #r r ON r.relPath = c.RelPath
+        CROSS APPLY (SELECT IIF(r.created > c.CreatedUtc AND NOT EXISTS (SELECT 1 FROM ops.Quarantine q
+                                WHERE q.ContainerId = c.ContainerId AND q.HeldUtc >= c.LastSeenUtc), 1, 0) AS replaced) x
         WHERE c.ShareId = @ShareId
           AND NOT EXISTS (SELECT 1 FROM ops.Quarantine q WHERE q.ContainerId = c.ContainerId AND q.State = 'Held' AND q.HeldUtc >= @NowUtc);
 
@@ -252,7 +288,9 @@ BEGIN
         BEGIN
             DECLARE @gone int = (SELECT CAST(Value AS int) FROM cfg.Setting WHERE Name = 'GoneAfterMisses');
             UPDATE c SET MissedRuns = MissedRuns + 1,
-                         State = CASE WHEN MissedRuns + 1 >= @gone THEN 'Gone' ELSE State END
+                         State = CASE WHEN MissedRuns + 1 >= @gone THEN 'Gone' ELSE State END,
+                         OutsideChange    = CASE WHEN MissedRuns + 1 >= @gone THEN 'Removed' ELSE OutsideChange END,
+                         OutsideChangeUtc = CASE WHEN MissedRuns + 1 >= @gone THEN @NowUtc   ELSE OutsideChangeUtc END
             FROM inv.Container c
             WHERE c.ShareId = @ShareId AND c.State = 'Active'
               AND NOT EXISTS (SELECT 1 FROM #r r WHERE r.relPath = c.RelPath);
@@ -322,7 +360,8 @@ BEGIN
 END
 GO
 
-/* Findings that follow from the inventory itself: stale, oversized, duplicate, owner disabled or not found. One share. */
+/* Findings that follow from the inventory itself: stale, oversized, duplicate, owner disabled or not found,
+   and (Release 2) changed outside the console. One share. */
 CREATE PROCEDURE inv.RefreshInventoryFindings @ShareId int, @NowUtc datetime2(0) = NULL
 AS
 BEGIN
@@ -330,38 +369,58 @@ BEGIN
     SET @NowUtc = COALESCE(@NowUtc, SYSUTCDATETIME());
     DECLARE @stale int = (SELECT CAST(Value AS int) FROM cfg.Setting WHERE Name = 'StaleDays'),
             @big bigint = (SELECT CAST(Value AS bigint) * 1073741824 FROM cfg.Setting WHERE Name = 'OversizedGB'),
+            @outside datetime2(0) = CASE WHEN (SELECT Value FROM cfg.Setting WHERE Name = 'FlagOutsideChanges') = '1'
+                                         THEN DATEADD(day, -(SELECT CAST(Value AS int) FROM cfg.Setting WHERE Name = 'OutsideChangeDays'), @NowUtc) END,
             @scope varchar(60) = CONCAT('share:', @ShareId), @json nvarchar(max);
     SET @json = COALESCE((
         SELECT CONCAT(x.class, ':', c.ContainerId) AS [key], x.class, x.severity, c.UserSid AS sid, c.ShareId AS shareId, c.RelPath AS relPath,
                1 AS needsHits,
-               JSON_QUERY((SELECT c.SizeBytes AS sizeBytes, c.LastWriteUtc AS lastWrite, c.VhdCount AS vhdFiles, o.Status AS owner
+               JSON_QUERY((SELECT c.SizeBytes AS sizeBytes, c.LastWriteUtc AS lastWrite, c.VhdCount AS vhdFiles, o.Status AS owner,
+                                  c.OutsideChange AS outsideChange, c.OutsideChangeUtc AS noticedUtc
                            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)) AS evidence
         FROM inv.Container c LEFT JOIN inv.Owner o ON o.UserSid = c.UserSid
-        CROSS APPLY (VALUES ('STALE', 'Low', IIF(c.LastWriteUtc < DATEADD(day, -@stale, @NowUtc), 1, 0)),
+        CROSS APPLY (VALUES ('CHANGED_OUTSIDE', 'Medium', IIF(c.OutsideChangeUtc > @outside, 1, 0)),
+                            ('STALE', 'Low', IIF(c.LastWriteUtc < DATEADD(day, -@stale, @NowUtc), 1, 0)),
                             ('OVERSIZED', 'Medium', IIF(c.SizeBytes > @big, 1, 0)),
                             ('DUPLICATE_VHD', 'Medium', IIF(c.VhdCount > 1, 1, 0)),
                             ('OWNER_DISABLED', 'Medium', IIF(o.Status = 'Disabled', 1, 0)),
                             ('OWNER_NOT_FOUND', 'Medium', IIF(o.Status = 'NotFound', 1, 0))) x (class, severity, hit)
-        WHERE c.ShareId = @ShareId AND c.State = 'Active' AND x.hit = 1
+        WHERE c.ShareId = @ShareId AND x.hit = 1 AND (c.State = 'Active' OR (c.State = 'Gone' AND x.class = 'CHANGED_OUTSIDE'))
         FOR JSON PATH), N'[]');
     EXEC inv.SaveFindings 'inventory', @scope, 1, @json, @NowUtc, 1;
 END
 GO
 
-/* Running VDAs seen by fn-reconcile. @Rows: [{host,region,catalog,power,agent,image,lastHb}] */
+/* Running VDAs seen by fn-reconcile. @Rows: [{host,region,catalog,power,ips,agent,image,lastHb}] */
 CREATE PROCEDURE inv.SaveHosts @Rows nvarchar(max), @NowUtc datetime2(0) = NULL
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
     SET @NowUtc = COALESCE(@NowUtc, SYSUTCDATETIME());
-    SELECT * INTO #h FROM OPENJSON(@Rows) WITH (host varchar(64), region varchar(30), catalog nvarchar(128), power varchar(20),
+    SELECT * INTO #h FROM OPENJSON(@Rows) WITH (host varchar(64), region varchar(30), catalog nvarchar(128), power varchar(20), ips varchar(400),
                                                agent varchar(30), image nvarchar(64), lastHb datetime2(0));
     BEGIN TRAN;
-        UPDATE t SET Region = h.region, Catalog = h.catalog, PowerState = h.power, AgentVersion = COALESCE(h.agent, t.AgentVersion),
+        UPDATE t SET Region = h.region, Catalog = h.catalog, PowerState = h.power, Ips = COALESCE(h.ips, t.Ips), AgentVersion = COALESCE(h.agent, t.AgentVersion),
                      ImageVersion = COALESCE(h.image, t.ImageVersion), LastHeartbeatUtc = COALESCE(h.lastHb, t.LastHeartbeatUtc), LastExpectedUtc = @NowUtc
         FROM inv.Host t JOIN #h h ON h.host = t.HostName;
-        INSERT inv.Host (HostName, Region, Catalog, PowerState, AgentVersion, ImageVersion, LastHeartbeatUtc, LastExpectedUtc)
-        SELECT host, region, catalog, power, agent, image, lastHb, @NowUtc FROM #h h WHERE NOT EXISTS (SELECT 1 FROM inv.Host t WHERE t.HostName = h.host);
+        INSERT inv.Host (HostName, Region, Catalog, PowerState, Ips, AgentVersion, ImageVersion, LastHeartbeatUtc, LastExpectedUtc)
+        SELECT host, region, catalog, power, ips, agent, image, lastHb, @NowUtc FROM #h h WHERE NOT EXISTS (SELECT 1 FROM inv.Host t WHERE t.HostName = h.host);
+    COMMIT;
+END
+GO
+
+/* The open locks on one share, as just listed. @Rows: [{relPath,ip,sid,host,power,opened,handles,health}] */
+CREATE PROCEDURE inv.SaveLocks @ShareId int, @Rows nvarchar(max), @NowUtc datetime2(0) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    SET @NowUtc = COALESCE(@NowUtc, SYSUTCDATETIME());
+    BEGIN TRAN;
+        DELETE inv.Lock WHERE ShareId = @ShareId;
+        INSERT inv.Lock (ShareId, RelPath, ClientIp, UserSid, HostName, PowerState, OpenedUtc, Handles, Health, CheckedUtc)
+        SELECT @ShareId, relPath, ip, sid, host, power, opened, handles, health, @NowUtc
+        FROM OPENJSON(@Rows) WITH (relPath nvarchar(400), ip varchar(45), sid varchar(184), host varchar(64), power varchar(20),
+                                   opened datetime2(0), handles int, health varchar(30));
     COMMIT;
 END
 GO
@@ -412,6 +471,16 @@ BEGIN
 END
 GO
 
+/* F2.8. Anything but an explicit 0 keeps the limit on, so a missing or mistyped setting is safe. */
+CREATE FUNCTION ops.ActionAllowed (@ContainerId bigint) RETURNS bit
+AS
+BEGIN
+    RETURN CASE WHEN (SELECT Value FROM cfg.Setting WHERE Name = 'ActionsTestUsersOnly') = '0' THEN 1
+                WHEN EXISTS (SELECT 1 FROM inv.Container c JOIN cfg.TestUser t ON t.UserSid = c.UserSid WHERE c.ContainerId = @ContainerId) THEN 1
+                ELSE 0 END;
+END
+GO
+
 CREATE PROCEDURE ops.RequestAction
     @ActionId uniqueidentifier, @ActionType varchar(20), @ContainerId bigint, @ExceptionId bigint = NULL,
     @QuarantineId bigint = NULL, @Reason nvarchar(500), @Ticket varchar(40) = NULL, @Actor nvarchar(256), @ActorOid uniqueidentifier
@@ -428,6 +497,7 @@ BEGIN
     FROM ops.ActionType WHERE ActionType = @ActionType;
     IF COALESCE(@enabled, 0) = 0 THROW 50030, 'This action is not enabled.', 1;
     IF @tick = 1 AND NULLIF(LTRIM(RTRIM(@Ticket)), '') IS NULL THROW 50031, 'A ticket number is required.', 1;
+    IF ops.ActionAllowed(@ContainerId) = 0 THROW 50037, 'Actions are limited to named test users until testing is signed off.', 1;
 
     DECLARE @target nvarchar(max), @label nvarchar(1000), @now datetime2(3) = SYSUTCDATETIME();
     /* After a reset the user may already have a new container at the same path. Reset that one first, then restore. */
@@ -481,7 +551,7 @@ BEGIN
 END
 GO
 
-/* ================================================= action worker (Phase 2) == */
+/* ============================================== action worker (Release 2) == */
 
 /* Take one queued action under a 5-minute lease. Parallel workers skip each other's rows.
    A worker that died is picked up again when its lease ends, at most 3 times. */
@@ -499,6 +569,16 @@ BEGIN
         OUTPUT inserted.ActionId, inserted.Status, inserted.Target, inserted.ActionType, inserted.ContainerId INTO @x
         WHERE (Status IN ('AwaitingApproval','Queued') AND ExpiresUtc <= @now)
            OR (Status = 'Running' AND LeaseUntilUtc < @now AND Attempts >= 3);
+        INSERT ops.AuditEvent (EventUtc, EventType, Actor, ActionId, Target, Outcome)
+        SELECT @now, 'ActionFinished', 'fn-actions', ActionId,
+               CONCAT(JSON_VALUE(Target,'$.account'), '/', JSON_VALUE(Target,'$.share'), '/', JSON_VALUE(Target,'$.path')), Status FROM @x;
+        DELETE @x;
+
+        /* Asked again here, so a request that got in earlier cannot reach a real user. */
+        UPDATE ops.Action SET Status = 'Refused', FinishedUtc = @now, LeaseUntilUtc = NULL,
+               ResultMessage = N'Actions are limited to named test users until testing is signed off.'
+        OUTPUT inserted.ActionId, inserted.Status, inserted.Target, inserted.ActionType, inserted.ContainerId INTO @x
+        WHERE Status = 'Queued' AND ops.ActionAllowed(ContainerId) = 0;
         INSERT ops.AuditEvent (EventUtc, EventType, Actor, ActionId, Target, Outcome)
         SELECT @now, 'ActionFinished', 'fn-actions', ActionId,
                CONCAT(JSON_VALUE(Target,'$.account'), '/', JSON_VALUE(Target,'$.share'), '/', JSON_VALUE(Target,'$.path')), Status FROM @x;
@@ -619,7 +699,7 @@ GO
 /* No role can change or delete audit rows directly. Procedures do it through ownership chaining. */
 CREATE ROLE portal_app;      -- web app identity
 CREATE ROLE collector;       -- fn-reconcile, fn-inventory, fn-identity (read-only on storage)
-CREATE ROLE action_worker;   -- fn-actions, Phase 2 only (write on storage)
+CREATE ROLE action_worker;   -- fn-actions, Release 2 only (write on storage)
 CREATE ROLE purge_job;       -- fn-purge
 GO
 GRANT SELECT ON SCHEMA::inv TO portal_app; GRANT SELECT ON SCHEMA::ops TO portal_app; GRANT SELECT ON SCHEMA::cfg TO portal_app;
@@ -627,7 +707,7 @@ GRANT EXECUTE ON ops.WriteAudit TO portal_app; GRANT EXECUTE ON ops.RequestActio
 
 GRANT SELECT ON SCHEMA::inv TO collector; GRANT SELECT ON SCHEMA::cfg TO collector;
 GRANT EXECUTE ON inv.SaveInventory TO collector; GRANT EXECUTE ON inv.SaveFindings TO collector;
-GRANT EXECUTE ON inv.SaveHosts TO collector; GRANT EXECUTE ON inv.SaveOwners TO collector; GRANT EXECUTE ON inv.SaveJobRun TO collector;
+GRANT EXECUTE ON inv.SaveHosts TO collector; GRANT EXECUTE ON inv.SaveLocks TO collector; GRANT EXECUTE ON inv.SaveOwners TO collector; GRANT EXECUTE ON inv.SaveJobRun TO collector;
 GRANT EXECUTE ON inv.RefreshInventoryFindings TO collector;
 
 GRANT SELECT ON SCHEMA::inv TO action_worker; GRANT SELECT ON SCHEMA::cfg TO action_worker; GRANT SELECT ON ops.Quarantine TO action_worker;

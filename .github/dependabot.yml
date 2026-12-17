@@ -1,0 +1,15 @@
+# M4: updates arrive as pull requests, once a month. Security updates arrive as soon as they exist.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /webapp
+    schedule: { interval: monthly }
+    groups: { packages: { patterns: ["*"] } }
+  - package-ecosystem: terraform
+    directory: /infra
+    schedule: { interval: monthly }
+    groups: { providers: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ["*"] } }

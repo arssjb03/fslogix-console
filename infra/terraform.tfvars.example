@@ -3,7 +3,7 @@
 subscription_id     = "<PORTAL_SUBSCRIPTION_ID>"
 resource_group_name = "<PORTAL_RESOURCE_GROUP>"   # e.g. rg-fslx-portal-prd
 location            = "westeurope"
-name_prefix         = "fslxportal"
+name_prefix         = "fslxportal"                # in resource names; hyphens are allowed
 
 function_integration_subnet_id   = "/subscriptions/<SUB_ID>/resourceGroups/<NET_RG>/providers/Microsoft.Network/virtualNetworks/<VNET>/subnets/<SNET_FUNC>"
 webapp_integration_subnet_id     = "/subscriptions/<SUB_ID>/resourceGroups/<NET_RG>/providers/Microsoft.Network/virtualNetworks/<VNET>/subnets/<SNET_WEB_INT>"
@@ -49,4 +49,4 @@ grant_graph_permission        = false
 sql_admin_group_name      = "<SQL_ADMIN_GROUP>"
 sql_admin_group_object_id = "<SQL_ADMIN_GROUP_OBJECT_ID>"
 
-history_days = 7
+history_days = 30

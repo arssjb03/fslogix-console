@@ -3,7 +3,7 @@
     Deploys the FSLogix Console: infrastructure, database, collectors and web app.
 .NOTES
     Public access is off on the web app, the Function App and the database, so run this from a machine inside the
-    network, with PowerShell 7, Terraform, Azure CLI and the .NET 8 SDK. Sign in with `az login` as a member of the
+    network, with PowerShell 7.6, Terraform, Azure CLI and the .NET 10 SDK. Sign in with `az login` as a member of the
     database admin group who can also deploy to the resource group.
 
     The web app is deployed only with -IncludeWeb: it still has to be moved to the new data sources (see README, Status).
@@ -59,12 +59,6 @@ if (-not $SkipCollectors) {
 }
 
 if ($IncludeWeb) {
-    # The sign-in secret goes straight to Key Vault: not in Terraform state, not on screen.
-    $kv = $tf.key_vault_name.value
-    if (-not (az keyvault secret list --vault-name $kv --query "[?name=='easyauth-client-secret'].name" -o tsv)) {
-        $secret = az ad app credential reset --id $tf.entra_app_id.value --append --display-name easyauth --years 1 --query password -o tsv; Assert-Exit 'Client secret'
-        $null = az keyvault secret set --vault-name $kv --name easyauth-client-secret --value $secret; Assert-Exit 'Key Vault'
-    }
     $pub = Join-Path $root 'webapp/publish'
     dotnet publish "$root/webapp/FslxPortal.csproj" -c Release -o $pub; Assert-Exit 'dotnet publish'
     $zip = Join-Path ([IO.Path]::GetTempPath()) 'fslx-web.zip'
