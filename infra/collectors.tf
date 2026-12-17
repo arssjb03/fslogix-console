@@ -17,27 +17,10 @@ resource "azurerm_user_assigned_identity" "collector" {
 }
 
 # ---------------------------------------------------------------------------
-# Key Vault (RBAC) - holds only the Easy Auth client secret of the web app.
-# The value is created by deploy.ps1 and never enters Terraform state.
-# ---------------------------------------------------------------------------
-resource "azurerm_key_vault" "this" {
-  name                          = "kv-${var.name_prefix}-${random_string.suffix.result}"
-  resource_group_name           = azurerm_resource_group.this.name
-  location                      = azurerm_resource_group.this.location
-  tenant_id                     = data.azurerm_client_config.current.tenant_id
-  sku_name                      = "standard"
-  rbac_authorization_enabled    = true
-  purge_protection_enabled      = true
-  soft_delete_retention_days    = 30
-  public_network_access_enabled = true # tighten with a private endpoint once networking is confirmed
-  tags                          = var.tags
-}
-
-# ---------------------------------------------------------------------------
 # Function App host storage (deployment package container, identity-based)
 # ---------------------------------------------------------------------------
 resource "azurerm_storage_account" "func" {
-  name                            = substr("st${var.name_prefix}fn${random_string.suffix.result}", 0, 24)
+  name                            = "st${substr(replace(var.name_prefix, "-", ""), 0, 15)}fn${random_string.suffix.result}" # 3-24 characters, letters and digits only
   resource_group_name             = azurerm_resource_group.this.name
   location                        = azurerm_resource_group.this.location
   account_tier                    = "Standard"
@@ -85,7 +68,7 @@ resource "azurerm_function_app_flex_consumption" "collector" {
   storage_user_assigned_identity_id = azurerm_user_assigned_identity.collector.id
 
   runtime_name           = "powershell"
-  runtime_version        = "7.4"
+  runtime_version        = "7.6"
   maximum_instance_count = 40
   instance_memory_in_mb  = 2048
 
@@ -118,4 +101,25 @@ resource "azurerm_function_app_flex_consumption" "collector" {
   }
 
   tags = var.tags
+}
+
+# Deployment reaches the app through this endpoint: public access is off.
+resource "azurerm_private_endpoint" "func" {
+  name                = "pe-${azurerm_function_app_flex_consumption.collector.name}"
+  resource_group_name = azurerm_resource_group.this.name
+  location            = azurerm_resource_group.this.location
+  subnet_id           = var.private_endpoint_subnet_id
+  tags                = var.tags
+
+  private_service_connection {
+    name                           = "psc-${azurerm_function_app_flex_consumption.collector.name}"
+    private_connection_resource_id = azurerm_function_app_flex_consumption.collector.id
+    subresource_names              = ["sites"]
+    is_manual_connection           = false
+  }
+
+  private_dns_zone_group {
+    name                 = "default"
+    private_dns_zone_ids = [var.privatelink_websites_dns_zone_id]
+  }
 }

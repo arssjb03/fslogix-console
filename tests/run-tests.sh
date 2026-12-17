@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# PowerShell 7.6 comes from the .NET 10 SDK image: the same version the Function App uses.
 # Runs the schema tests and the collector tests in containers. Needs Docker and Python 3. Nothing touches Azure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,4 +25,4 @@ docker run --rm --network host -v "$PWD:/repo:ro" -e MOCK=http://localhost:8099 
   -e IDENTITY_ENDPOINT=http://localhost:8099/token -e IDENTITY_HEADER=x -e FSLX_MI_CLIENT_ID=x -e FSLX_LAW_WORKSPACE_ID=w \
   -e FSLX_ENDPOINT_FILES='http://localhost:8099/files/{0}' -e FSLX_ENDPOINT_ARM=http://localhost:8099 -e FSLX_ENDPOINT_LOGS=http://localhost:8099 -e FSLX_ENDPOINT_GRAPH=http://localhost:8099 \
   -e FSLX_VDA_SCOPES='["/subscriptions/x"]' -e FSLX_INVENTORY_HOURS='{}' -e FSLX_INVENTORY_NOW=1 \
-  mcr.microsoft.com/powershell:latest pwsh -NoProfile -File /repo/tests/collectors.tests.ps1
+  mcr.microsoft.com/dotnet/sdk:10.0 pwsh -NoProfile -File /repo/tests/collectors.tests.ps1

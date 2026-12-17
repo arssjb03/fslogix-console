@@ -21,9 +21,13 @@ variable "location" {
 }
 
 variable "name_prefix" {
-  description = "Short prefix used in resource names (lowercase, 3-10 chars)."
+  description = "Used in every resource name, for example e3-cx-prd-fslogix. Lowercase letters, digits and hyphens."
   type        = string
   default     = "fslxportal"
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,38}[a-z0-9]$", var.name_prefix))
+    error_message = "3 to 40 characters: lowercase letters, digits and hyphens, starting with a letter."
+  }
 }
 
 variable "tags" {
@@ -162,9 +166,9 @@ variable "privatelink_sql_dns_zone_id" {
 variable "history_days" {
   description = "Retention of the agent tables and the Event table in Log Analytics."
   type        = number
-  default     = 7
+  default     = 30
   validation {
-    condition     = var.history_days >= 4
-    error_message = "Log Analytics keeps at least 4 days."
+    condition     = var.history_days >= 4 && var.history_days <= 730
+    error_message = "Between 4 and 730 days. Up to 31 days are included in the ingestion price."
   }
 }

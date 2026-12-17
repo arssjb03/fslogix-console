@@ -39,7 +39,7 @@ select{min-height:40px;border:1px solid var(--line);border-radius:8px;background
   <label class="reg" for="reg">Region
     <select id="reg"><option value="ALL">All regions</option><option value="EUS2">East US 2</option><option value="WEU">West Europe</option><option value="SEA">Southeast Asia</option></select>
   </label>
-  <div class="meta"><span id="asof">Data as of –</span><span class="pill">Read-only · Phase 1</span><span class="pill demo" title="Collectors are not deployed yet; all figures are generated sample data">Sample data</span></div>
+  <div class="meta"><span id="asof">Data as of –</span><span class="pill">Read-only · Release 1</span><span class="pill demo" title="Collectors are not deployed yet; all figures are generated sample data">Sample data</span></div>
 </header>
 
 <style>
@@ -62,9 +62,10 @@ main{padding:24px max(16px,2.4vw) 48px;max-width:1480px;width:100%}
   <a href="#containers">Containers at rest</a>
   <a href="#exceptions">Exceptions <b id="nav-hi"></b></a>
   <a href="#users">User lookup</a>
+  <a href="#storage">Azure Files <b id="nav-st"></b></a>
   <a href="#reports">Reports</a>
   <a href="#health">Data health</a>
-  <div class="foot">History is kept for 7 days,<br>the activity log for 90.<br>Times are shown in your local time; exports use UTC.</div>
+  <div class="foot">History is kept for 30 days,<br>the activity log for 180.<br>Times are shown in your local time; exports use UTC.</div>
 </nav>
 <main>
 
@@ -153,6 +154,9 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:var(--soft)}
   <h2 style="margin-top:32px">Sessions without a profile container</h2>
   <p class="sub">Sessions where the agent found no attached FSLogix container. Users usually have a temporary or local profile.</p>
   <div class="grid" id="g-nocont"></div>
+  <h2 style="margin-top:32px">Open locks on the shares</h2>
+  <p class="sub">Every open lock, from the Azure Files handle list every 15 minutes. “Not verified” means the VDA is running but its machine catalog does not have the agent yet.</p>
+  <div class="grid" id="g-locks"></div>
 </section>
 
 <section class="view" id="v-containers" hidden>
@@ -167,7 +171,7 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:var(--soft)}
 
 <section class="view" id="v-exceptions" hidden>
   <h1 id="ex-title">Exceptions</h1>
-  <p class="sub">Work queue ordered by severity, then age. Storage-side lock classes are raised only after two consecutive reconcile runs and only when the region's agent coverage gate passes. Select a row for evidence and the runbook.</p>
+  <p class="sub">Work queue ordered by severity, then age. Locks are raised only after two consecutive reconcile runs agree. Checks that depend on the agent also wait until the region's agent data is complete and fresh. Select a row for evidence and the runbook.</p>
   <div class="grid" id="g-exc"></div>
 </section>
 
@@ -214,6 +218,17 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:var(--soft)}
   <div class="reps">
     <div class="replist" id="replist" role="group" aria-label="Reports"></div>
     <div><div class="rephead" id="rephead"></div><div class="grid" id="g-rep"></div></div>
+  </div>
+</section>
+
+<section class="view" id="v-storage" hidden>
+  <h1 id="st-title">Azure Files</h1>
+  <p class="sub">Health of the FSLogix shares, read from Azure Monitor when this page opens. Nothing here is stored by the console.</p>
+  <div class="kpis" id="st-kpis"></div>
+  <div class="panel" style="margin-bottom:28px"><h2>Shares <small>last 24 hours; peaks are 5-minute maximums</small></h2><div class="grid" id="g-storage"></div></div>
+  <div class="row2 even">
+    <div class="panel"><h2>Server latency, last 24 hours <small>average per share, profile shares</small></h2><div class="legend" id="st-leg"></div><div class="chart" id="st-lat"></div></div>
+    <div class="panel"><h2>IOPS used <small>% of provisioned, profile shares</small></h2><div class="legend" id="st-leg2"></div><div class="chart" id="st-iops"></div></div>
   </div>
 </section>
 
@@ -291,7 +306,7 @@ const curve=(g,t)=>{const h=(t/H)%24;let d=Math.abs(h-g.c);d=Math.min(d,24-d);re
 const FN=['Aarav','Priya','Liam','Emma','Noah','Olivia','Lucas','Sofia','Mateo','Chloe','Arjun','Mei','Hannah','Jonas','Elena','Marco','Sara','David','Anika','Tom','Lea','Ravi','Yuki','Wei','Ines','Pablo','Nora','Omar','Julia','Felix','Grace','Ethan','Maya','Lars','Ana','Kenji','Isla','Leo','Zara','Hugo','Divya','Sean','Fatima','Bram','Aditi','Karl','Lina','Rahul'];
 const LN=['Sharma','Nair','Jansen','Muller','Rossi','Garcia','Smith','Tan','Lim','Dubois','Kowalski','Novak','Iyer','Brown','Silva','Fischer','Costa','Martin','Lee','Wong','Patel','Clark','Moreau','Berg','Ortiz','Hughes','Kumar','Reyes','Weber','Nguyen','Bauer','Ali','Evans','Sato','Hansen','Lopez','Chen','Rao','Visser','Romano'];
 
-const C={users:[],containers:[],live:[],nocont:[],exc:[],hosts:[],missing:[],runs:[],closed:[],cap:[],loads:[],audit:[],series:null,events24:0};
+const C={locks:[],files:[],users:[],containers:[],live:[],nocont:[],exc:[],hosts:[],missing:[],runs:[],closed:[],cap:[],loads:[],audit:[],series:null,events24:0};
 let HOSTS={};
 function gen(){
  const seen=new Set();
@@ -359,38 +374,48 @@ function gen(){
  // reconcile runs
  REG.forEach(g=>['profiles','odfc'].forEach(sh=>{const att=C.live.filter(r=>r.region===g.id&&(r.type==='Profile')===(sh==='profiles')).length;const handles=att*2+ri(2,12);
   C.runs.push({region:g.id,account:g.sa,share:sh,last:NOW-ri(1,13)*MIN,handles,locked:att+ri(1,6),pages:Math.max(1,Math.ceil(handles/2000)),dur:1800+handles*ri(5,9),throttled:g.id==='WEU'&&sh==='profiles'?2:0,status:'ok'})}));
+ gap();
  // series
  const pts=96,ser={};REG.forEach(g=>{const cur=C.live.filter(r=>r.region===g.id).length,cps=cur/Math.max(1,g.users*curve(g,NOW));
   ser[g.id]=Array.from({length:pts+1},(_,i)=>{const t=NOW-(pts-i)*15*MIN;return i===pts?cur:Math.max(0,Math.round(g.users*curve(g,t)*cps*(1+.035*nrm())))})});
- // 7 days of history
- const d0=Math.floor(NOW/D)*D,day=i=>d0-(6-i)*D,wk=t=>{const d=new Date(t).getUTCDay();return d===0||d===6};
+ // 30 days of history
+ const HD=30,d0=Math.floor(NOW/D)*D,day=i=>d0-(HD-1-i)*D,wk=t=>{const d=new Date(t).getUTCDay();return d===0||d===6};
  REG.forEach(g=>['profiles','odfc'].forEach(sh=>{const cc=C.containers.filter(c=>c.region===g.id&&c.share===sh);let u=cc.reduce((a,c)=>a+c.sizeGB,0),n=cc.length;const out=[];
-  for(let i=6;i>=0;i--){const ch=wk(day(i))?R()*1.5:u*(.002+R()*.004),dn=wk(day(i))?0:ri(0,2);out.unshift({region:g.id,account:g.sa,share:sh,day:day(i),n,used:u,chg:i?ch:null,prov:sh==='profiles'?5120:3072});u-=ch;n-=dn}C.cap.push(...out)}));
- REG.forEach(g=>g.pools.forEach(p=>{const lv=C.live.filter(r=>r.pool===p.n&&r.loadMs!=null).map(r=>r.loadMs);for(let i=0;i<7;i++){const base=g.users*p.w*(wk(day(i))?.05:.78);
-  const n=i===6?lv.length:Math.round(base*(.92+R()*.14));if(!n)continue;const a=i===6?lv:Array.from({length:n},()=>R()<.03?ri(31,95)*1000:Math.min(29500,Math.exp(Math.log(6800)+.42*nrm())));
+  for(let i=HD-1;i>=0;i--){const ch=wk(day(i))?R()*1.5:u*(.002+R()*.004),dn=wk(day(i))?0:ri(0,2);out.unshift({region:g.id,account:g.sa,share:sh,day:day(i),n,used:u,chg:i?ch:null,prov:C.files.find(f=>f.region===g.id&&f.share===sh).prov});u-=ch;n-=dn}C.cap.push(...out)}));
+ REG.forEach(g=>g.pools.forEach(p=>{const lv=C.live.filter(r=>r.pool===p.n&&r.loadMs!=null).map(r=>r.loadMs);for(let i=0;i<HD;i++){const base=g.users*p.w*(wk(day(i))?.05:.78);
+  const n=i===HD-1?lv.length:Math.round(base*(.92+R()*.14));if(!n)continue;const a=i===HD-1?lv:Array.from({length:n},()=>R()<.03?ri(31,95)*1000:Math.min(29500,Math.exp(Math.log(6800)+.42*nrm())));
   C.loads.push({region:g.id,pool:p.n,day:day(i),n,p50:pct(a,.5)/1000,p95:pct(a,.95)/1000,slow:a.filter(x=>x>SLOW).length})}}));
  const CW=[['ORPHAN_HOST_GONE',5,300],['LOCK_OTHER_HOST',6,90],['BLOCKING',4,70],['ORPHAN_HOST_SILENT',4,120],['NO_CONTAINER',9,200],['FSLX_ERROR',12,1440],['SLOW_LOAD',11,1440],['COVERAGE',5,160],['LOW_FREE',3,2000]];
- CW.forEach(([cls,n,mins])=>{for(let i=0;i<n;i++){const u=pick(C.users.filter(x=>x.owner==='Enabled')),h=pick(Object.values(HOSTS).filter(x=>x.region===u.region)),cl=NOW-ri(60,6.9*1440)*MIN,nu=cls==='COVERAGE';
+ CW.forEach(([cls,n,mins])=>{for(let i=0;i<n*4;i++){const u=pick(C.users.filter(x=>x.owner==='Enabled')),h=pick(Object.values(HOSTS).filter(x=>x.region===u.region)),cl=NOW-ri(60,29.5*1440)*MIN,nu=cls==='COVERAGE';
   C.closed.push({cls,sev:CLS[cls].s,user:nu?'–':u.display,sam:nu?'':u.sam,sid:nu?'':u.sid,region:u.region,target:h.name,first:cl-Math.round(mins*(.4+R()*1.2))*MIN,closed:cl,ev:{Closed:'Condition cleared on two consecutive runs'}})}});
  C.closed.sort((a,b)=>a.first-b.first).forEach((e,i)=>e.id='EX-'+(1000-C.closed.length+i));
  const who=['vdi.engineer1@corp.example','vdi.engineer2@corp.example','vdi.manager@corp.example'];
- for(let i=-83;i<7;i++){C.audit.push({t:day(i)+2.5*H+4000,ev:'Purge',by:'fn-purge',tg:'Retention run',out:'Succeeded',dt:`Expired: ${N(ri(1900,2100))} daily sizes, ${ri(600,680)} job runs, ${ri(4,12)} exceptions`})}
- [['Container inventory','xlsx',1],['Reclaimable storage','xlsx',2],['Attached containers','csv',0],['Exceptions, open and closed','xlsx',0],['Service summary','xlsx',2],['Agent coverage','csv',1]].flatMap((a,i)=>[0,1,2,3,4,5].map(k=>[...a,i*1.05+k*14.5])).forEach(([tg,f,w,ago])=>C.audit.push({t:NOW-(ago+.3)*D-ri(0,200)*MIN,ev:'Export',by:who[w],tg,out:'Saved',dt:f+', '+N(tg==='Service summary'?3:ri(60,900))+' rows, all regions'}));
+ for(let i=HD-180;i<HD;i++){C.audit.push({t:day(i)+2.5*H+4000,ev:'Purge',by:'fn-purge',tg:'Retention run',out:'Succeeded',dt:`Expired: ${N(ri(1900,2100))} daily sizes, ${ri(600,680)} job runs, ${ri(4,12)} exceptions`})}
+ [['Container inventory','xlsx',1],['Reclaimable storage','xlsx',2],['Attached containers','csv',0],['Exceptions, open and closed','xlsx',0],['Service summary','xlsx',2],['Agent coverage','csv',1]].flatMap((a,i)=>Array.from({length:12},(_,k)=>[...a,i*1.05+k*14.5])).forEach(([tg,f,w,ago])=>C.audit.push({t:NOW-(ago+.3)*D-ri(0,200)*MIN,ev:'Export',by:who[w],tg,out:'Saved',dt:f+', '+N(tg==='Service summary'?3:ri(60,900))+' rows, all regions'}));
  C.audit.push({t:NOW-3.2*D,ev:'Setting changed',by:who[2],tg:'SlowLoadSeconds',out:'Saved',dt:'25 → 30'});
- C.audit=C.audit.filter(a=>a.t<NOW&&a.t>NOW-90*D);
+ C.audit=C.audit.filter(a=>a.t<NOW&&a.t>NOW-180*D);
  C.series={x:Array.from({length:pts+1},(_,i)=>NOW-(pts-i)*15*MIN),v:ser};
 }
+// open locks and share health
+function gap(){
+ C.live.forEach(r=>C.locks.push({user:r.user,sam:r.sam,domain:r.domain,type:r.type,region:r.region,host:r.host,ip:r.ip,power:'Running',opened:r.attach,n:2,health:'OK'}));
+ const H2={BLOCKING:'Blocking',ORPHAN_HOST_GONE:'VDA gone',ORPHAN_HOST_SILENT:'VDA silent',LOCK_OTHER_HOST:'Lock on other host',ORPHAN_ON_LIVE_HOST:'Not in use on VDA',UNVERIFIED:'Not verified'};
+ C.exc.filter(e=>H2[e.cls]).forEach(e=>{const u=C.users.find(x=>x.sam===e.sam),gone=e.cls==='ORPHAN_HOST_GONE',h=HOSTS[e.target];
+  C.locks.push({user:e.user,sam:e.sam,domain:u?u.domain:'',type:'Profile',region:e.region,host:gone?'–':e.target,ip:gone?e.target:h?h.ip:'',power:gone?'Deleted':'Running',opened:e.first-ri(5,90)*MIN,n:2,health:H2[e.cls]})});
+ REG.forEach(g=>['profiles','odfc'].forEach(sh=>{const used=C.containers.filter(c=>c.region===g.id&&c.share===sh).reduce((a,c)=>a+c.sizeGB,0),pf=sh==='profiles',hot=g.id==='WEU'&&pf,prov=pf?(hot?Math.ceil(used/.83/256)*256:5120):3072;
+  const lat=Array.from({length:97},(_,i)=>{const t=NOW-(96-i)*15*MIN,load=curve(g,t);return +Math.max(1.4,2.1+load*(hot?5.5:2.4)+.35*nrm()).toFixed(2)}),io=Array.from({length:97},(_,i)=>{const t=NOW-(96-i)*15*MIN;return +Math.max(1,Math.min(100,curve(g,t)*(hot?112:58)+3*nrm())).toFixed(1)});
+  C.files.push({region:g.id,account:g.sa,share:sh,used,prov,pct:used/prov*100,iops:pf?8000:4000,ioPk:Math.max(...io),mbPk:Math.max(...io)*(hot?.7:.55),lat,io,latAvg:lat.reduce((a,x)=>a+x,0)/97,thr:hot?ri(120,260):0,av:hot?99.97:100,snap:NOW-ri(2,20)*H})}))}
 function newHost(p,g,ghost){const i=p.hosts.length+1+p.off+(ghost?60+(p.gh=(p.gh||0)+1)*7:0);
  const name=p.pre+String(i).padStart(4,'0');
  const h={name,ip:p.ip+ri(1,8)+'.'+ri(10,250),boot:NOW-ri(3,16)*H,asOf:NOW-ri(0,4)*MIN-ri(0,59)*1000,n:0,cap:ri(5,8),pool:p.n,region:g.id,img:p.img,ghost:!!ghost};
  if(!ghost)p.hosts.push(h);HOSTS[name]=h;return h}
 
 const CLS={
- BLOCKING:{l:'Blocking lock',s:'High',src:'rec',rb:["Confirm the user's new logon failed with a VHD-in-use error on the second host (Events below).","Restart the silent host that holds the lock from Citrix Studio. A restart releases the SMB handles.","If the host does not return within 10 minutes, raise a P2 for the storage team to close the handle. Phase 2 will do this from the portal.","Ask the user to sign in again and confirm the container attaches."]},
+ BLOCKING:{l:'Blocking lock',s:'High',src:'rec',rb:["Confirm the user's new logon failed with a VHD-in-use error on the second host (Events below).","Restart the silent host that holds the lock from Citrix Studio. A restart releases the SMB handles.","If the host does not return within 10 minutes, raise a P2 for the storage team to close the handle. From Release 2 the console can do this.","Ask the user to sign in again and confirm the container attaches."]},
  LOCK_OTHER_HOST:{l:'Lock on other host',s:'High',src:'rec',rb:["The user is signed in on the claim host, but a handle from another host is still open.","Look for a disconnected session for the user on the other host and log it off from the broker.","Check again after the next reconcile run (15 min)."]},
  ORPHAN_HOST_SILENT:{l:'Orphaned lock, host silent',s:'High',src:'rec',rb:["Check the AMA Heartbeat table for the host. Missing means the VM is hung; present means the agent is broken.","Hung VM: restart it through the broker. Broken agent: check the FslxAgent scheduled task and its log on the host."]},
  ORPHAN_ON_LIVE_HOST:{l:'Orphaned lock, live host',s:'High',src:'rec',rb:["The host is reporting, but no session on it claims this container.","Check the FSLogix log on the host for a failed detach.","Drain the host and restart it outside business hours."]},
- ORPHAN_HOST_GONE:{l:'Orphaned lock, host gone',s:'High',src:'rec',rb:["The VM that opened the handle no longer exists (deleted, or its IP was reused).","Raise a ticket for the storage team to close the handle. Phase 2 adds this as a portal action."]},
+ ORPHAN_HOST_GONE:{l:'Orphaned lock, host gone',s:'High',src:'rec',rb:["The VDA that opened the handle is deleted or powered off, or its IP was reused. This check needs no agent.","Raise a ticket for the storage team to close the handle. From Release 2 the console can do this."]},
  NO_CONTAINER:{l:'Session without container',s:'Medium',src:'agent',rb:["Check the FSLogix log on the host for the user's SID.","Confirm the user is not in an FSLogix exclude group.","If the user has a temporary profile, log the session off and ask the user to sign in again."]},
  FSLX_ERROR:{l:'FSLogix attach error',s:'Medium',src:'event',rb:["Review the error events for the user and host.","Repeated network errors point to SMB or private endpoint reachability from that host; check other users on the same host."]},
  SLOW_LOAD:{l:'Slow profile load',s:'Medium',src:'load',rb:["FSLogix took longer than 30 seconds to load the profile at sign-in (loadProfile time in the FSLogix Profile log).","Check whether other users on the same host or pool were slow at the same time. If so, look at host CPU during the sign-in peak and SMB latency to the share.","If only this user is slow, check the container size and the Profile log for retries or warnings during the load."]},
@@ -514,12 +539,24 @@ function renderLive(){const live=C.live.filter(inR);
  grid('g-nocont',{noPage:1,rows:C.nocont.filter(inR),onRow:r=>openUser(r.sam),empty:'Every session has a container.',
   cols:[{k:'user',t:'User',v:r=>r.user+' '+r.sam,f:userCell},{k:'host',t:'Host'},{k:'pool',t:'Machine catalog'},{k:'region',t:'Region'},{k:'logon',t:'Logon',v:r=>fT(r.logon),f:r=>fHM(r.logon)},{k:'reason',t:'Agent finding'}]});
 }
+function renderLocks(){const rows=C.locks.filter(inR);
+ grid('g-locks',{rows,sort:'health',search:1,pageSize:10,onRow:r=>openUser(r.sam),chips:[{k:'all',t:'All'},{k:'iss',t:'Need attention',f:r=>!['OK','Not verified'].includes(r.health)},{k:'nv',t:'Not verified',f:r=>r.health==='Not verified'}],
+  cols:[{k:'health',t:'Check',f:r=>`<span class="hl ${r.health==='OK'?'':r.health==='Not verified'?'w':'h'}">${esc(r.health)}</span>`,s:r=>(r.health==='OK'?'z':r.health==='Not verified'?'m':'a')+r.health},{k:'user',t:'User',v:r=>r.user+' '+r.sam,f:userCell,s:r=>r.user},{k:'type',t:'Type'},{k:'host',t:'VDA',v:r=>r.host+' '+r.ip,f:r=>`${esc(r.host)}<small>${esc(r.ip)}</small>`,s:r=>r.host},{k:'power',t:'Power state'},{k:'region',t:'Region'},{k:'opened',t:'Opened',v:r=>fT(r.opened),s:r=>r.opened},{k:'n',t:'Handles',num:1}]})}
+function renderStorage(){const f=C.files.filter(inR),full=f.filter(x=>x.pct>80),thr=f.filter(x=>x.thr),used=f.reduce((a,x)=>a+x.used,0),prov=f.reduce((a,x)=>a+x.prov,0),worst=[...f].sort((a,b)=>b.latAvg-a.latAvg)[0];
+ $('nav-st').textContent=new Set([...full,...thr]).size||'';$('nav-st').hidden=!full.length&&!thr.length;
+ $('st-title').textContent=full.length||thr.length?`Azure Files: ${new Set([...full,...thr]).size} share needs attention`:'Azure Files: all shares are healthy';
+ $('st-kpis').innerHTML=[['Used capacity',(used/prov*100).toFixed(0)+'%',TB(used)+' of '+TB(prov)],['Shares over 80% full',N(full.length),full.map(x=>x.account+'/'+x.share).join(', ')||'limit set in settings',full.length>0],['Throttled requests',N(f.reduce((a,x)=>a+x.thr,0)),'last 24 hours',thr.length>0],['Slowest share',worst.latAvg.toFixed(1)+' ms',worst.account+'/'+worst.share]].map(([l,v,n,a])=>`<div class="kpi ${a?'alert':''}"><span>${esc(l)}</span><strong>${esc(v)}</strong><small>${esc(n)}</small></div>`).join('');
+ const pc=(v,lim)=>`<span class="fb ${v>lim?'low':''}">${v.toFixed(0)}%<span><i style="width:${Math.min(100,v)}%"></i></span></span>`;
+ grid('g-storage',{noPage:1,rows:f,cols:[{k:'share',t:'Account / share',v:r=>r.account+'/'+r.share},{k:'region',t:'Region'},{k:'pct',t:'Capacity',num:1,f:r=>pc(r.pct,80)},{k:'used',t:'Used',num:1,f:r=>TB(r.used)},{k:'prov',t:'Provisioned',num:1,f:r=>TB(r.prov)},{k:'ioPk',t:'Peak IOPS',num:1,f:r=>pc(r.ioPk,80)},{k:'mbPk',t:'Peak throughput',num:1,f:r=>pc(r.mbPk,80)},{k:'latAvg',t:'Server latency',num:1,f:r=>r.latAvg.toFixed(1)+' ms'},{k:'thr',t:'Throttled',num:1,f:r=>r.thr?`<b style="color:var(--hi)">${N(r.thr)}</b>`:'0'},{k:'av',t:'Availability',num:1,f:r=>r.av.toFixed(2)+'%'}]});
+ const p=f.filter(x=>x.share==='profiles'),leg=p.length>1?p.map(x=>`<span><i style="background:${RC[x.region]}"></i>${esc(RG[x.region].name)}</span>`).join(''):'';$('st-leg').innerHTML=$('st-leg2').innerHTML=leg;
+ const ch=(id,k,yf,lb)=>lineChart($(id),{x:C.series.x,series:p.map(x=>({n:x.region,c:RC[x.region],v:x[k]})),zero:1,xf:fHM,tf:fT,yf,label:lb});
+ ch('st-lat','lat',v=>(+v).toFixed(v%1?1:0)+' ms','Server latency by region');ch('st-iops','io',v=>Math.round(v)+'%','IOPS used by region')}
 function renderContainers(){const cont=C.containers.filter(inR);
  $('ct-title').textContent=`Containers at rest: ${N(cont.length)} on ${REG.filter(inR).length*2} shares`;
  const bands=[[0,2],[2,5],[5,10],[10,15],[15,20],[20,25],[25,99]];
  bars('ct-hist',bands.map(([a,b])=>({l:b===99?'25 GB and over':`${a}–${b} GB`,v:cont.filter(c=>c.sizeGB>=a&&c.sizeGB<b).length,c:b===99?'var(--md)':''})));
- grid('g-shares',{noPage:1,rows:REG.filter(inR).flatMap(g=>['profiles','odfc'].map(sh=>{const cc=C.containers.filter(c=>c.region===g.id&&c.share===sh),used=cc.reduce((a,c)=>a+c.sizeGB,0),prov=sh==='profiles'?5120:3072;return{share:g.sa+'/'+sh,n:cc.length,used,prov,pct:used/prov*100}})),
-  cols:[{k:'share',t:'Account / share'},{k:'n',t:'Containers',num:1,f:r=>N(r.n)},{k:'used',t:'Used',num:1,f:r=>TB(r.used)},{k:'prov',t:'Provisioned',num:1,f:r=>TB(r.prov)},{k:'pct',t:'Used %',num:1,f:r=>`<span class="fb ${r.pct>85?'low':''}">${r.pct.toFixed(0)}%<span><i style="width:${Math.min(100,r.pct)}%"></i></span></span>`}]});
+ grid('g-shares',{noPage:1,rows:REG.filter(inR).flatMap(g=>['profiles','odfc'].map(sh=>{const cc=C.containers.filter(c=>c.region===g.id&&c.share===sh),used=cc.reduce((a,c)=>a+c.sizeGB,0),prov=C.files.find(f=>f.region===g.id&&f.share===sh).prov;return{share:g.sa+'/'+sh,n:cc.length,used,prov,pct:used/prov*100}})),
+  cols:[{k:'share',t:'Account / share'},{k:'n',t:'Containers',num:1,f:r=>N(r.n)},{k:'used',t:'Used',num:1,f:r=>TB(r.used)},{k:'prov',t:'Provisioned',num:1,f:r=>TB(r.prov)},{k:'pct',t:'Used %',num:1,f:r=>`<span class="fb ${r.pct>80?'low':''}">${r.pct.toFixed(0)}%<span><i style="width:${Math.min(100,r.pct)}%"></i></span></span>`}]});
  grid('g-cont',{rows:cont,sort:'sizeGB',dir:-1,search:1,rep:'containers',onRow:r=>openUser(r.sam),
   chips:[{k:'all',t:'All'},{k:'st',t:'Stale > 90 d',f:c=>NOW-c.lastWrite>90*D},{k:'ov',t:'Oversized',f:c=>c.sizeGB>25},{k:'od',t:'Owner disabled',f:c=>c.owner==='Disabled'},{k:'nf',t:'Owner not found',f:c=>c.owner==='Not found'},{k:'dp',t:'Duplicate',f:c=>c.vhdCount>1},{k:'pr',t:'Profile',f:c=>c.type==='Profile'},{k:'of',t:'ODFC',f:c=>c.type==='ODFC'}],
   cols:[{k:'user',t:'User',v:r=>r.user+' '+r.domain+'\\'+r.sam,f:userCell,s:r=>r.user},{k:'relPath',t:'Name',v:r=>r.relPath.split('/').pop(),f:r=>`${esc(r.relPath.split('/').pop())}<small>${esc(r.account+'/'+r.share)}</small>`},{k:'type',t:'Type'},{k:'region',t:'Region'},
@@ -540,45 +577,45 @@ function renderUser(){const b=$('ubody');const u=C.users.find(x=>x.sam===S.user)
  if(!u){b.innerHTML=`<p class="empty">${S.user?'No user matches “'+esc(S.user)+'”.':'Search for a user to see their containers, attachments and events.'}</p>`;return}
  const g=RG[u.region],r=urng(u.sam),cs=C.containers.filter(c=>c.sam===u.sam),lv=C.live.filter(x=>x.sam===u.sam),nc=C.nocont.filter(x=>x.sam===u.sam),ex=C.exc.filter(x=>x.sam===u.sam);
  const off={EUS2:-5,WEU:1,SEA:8}[u.region],hosts=Object.values(HOSTS).filter(h=>h.region===u.region&&!h.ghost);
- const hist=[];for(let d=6;d>=0;d--){const day=new Date(NOW-d*D);const dow=day.getUTCDay();if(dow===0||dow===6)continue;if(d===0)break;if(r()<.12)continue;const st=Date.UTC(day.getUTCFullYear(),day.getUTCMonth(),day.getUTCDate(),8-off,Math.floor(r()*50));const h=hosts[Math.floor(r()*hosts.length)];hist.push({host:h.name,pool:h.pool,from:st,to:st+(6+r()*3.5)*H,load:Math.round(Math.exp(Math.log(6800)+.4*(r()+r()+r()-1.5)*1.6))})}
+ const hist=[];for(let d=29;d>=0;d--){const day=new Date(NOW-d*D);const dow=day.getUTCDay();if(dow===0||dow===6)continue;if(d===0)break;if(r()<.12)continue;const st=Date.UTC(day.getUTCFullYear(),day.getUTCMonth(),day.getUTCDate(),8-off,Math.floor(r()*50));const h=hosts[Math.floor(r()*hosts.length)];hist.push({host:h.name,pool:h.pool,from:st,to:st+(6+r()*3.5)*H,load:Math.round(Math.exp(Math.log(6800)+.4*(r()+r()+r()-1.5)*1.6))})}
  lv.filter(x=>x.type==='Profile').forEach(x=>hist.push({host:x.host,pool:x.pool,from:x.attach,to:null,load:x.loadMs}));hist.reverse();
- const evs=[];hist.filter(h=>h.from>NOW-7*D).forEach(h=>{evs.push({t:h.from,host:h.host,lvl:h.load>SLOW?'Warning':'Information',msg:'Profile container attached; profile loaded in '+fS(h.load)});if(u.odfc)evs.push({t:h.from+2000,host:h.host,lvl:'Information',msg:'ODFC container attached'});if(h.to)evs.push({t:h.to,host:h.host,lvl:'Information',msg:'Profile container detached; compaction saved '+(r()*0.6).toFixed(2)+' GB'})});
+ const evs=[];hist.filter(h=>h.from>NOW-30*D).forEach(h=>{evs.push({t:h.from,host:h.host,lvl:h.load>SLOW?'Warning':'Information',msg:'Profile container attached; profile loaded in '+fS(h.load)});if(u.odfc)evs.push({t:h.from+2000,host:h.host,lvl:'Information',msg:'ODFC container attached'});if(h.to)evs.push({t:h.to,host:h.host,lvl:'Information',msg:'Profile container detached; compaction saved '+(r()*0.6).toFixed(2)+' GB'})});
  ex.filter(e=>e.cls==='BLOCKING').forEach(e=>{const nh=e.ev['Failed logon on'];for(let k=0;k<3;k++)evs.push({t:e.first+k*20000,host:nh,lvl:'Error',msg:'Failed to attach VHD: the process cannot access the file because it is being used by another process'});evs.push({t:e.first+70000,host:nh,lvl:'Warning',msg:'Profile load fell back to a temporary local profile'})});
  ex.filter(e=>e.cls==='FSLX_ERROR').forEach(e=>{for(let k=0;k<e.ev['Errors in 24 h'];k++)evs.push({t:e.first+k*15000,host:e.target,lvl:'Error',msg:'Attach retry: the network path was not found'})});
  evs.sort((a,b)=>b.t-a.t);
- const days=7,xs=Array.from({length:days},(_,i)=>NOW-(days-1-i)*D);
+ const days=30,xs=Array.from({length:days},(_,i)=>NOW-(days-1-i)*D);
  const trend=cs.map(c=>{const out=new Array(days);let v=c.sizeGB;for(let i=days-1;i>=0;i--){out[i]=Math.max(.1,+v.toFixed(2));if(xs[i]<=c.lastWrite+D){v-=c.sizeGB*(.002+.012*r())}}return{n:c.type,c:c.type==='Profile'?'var(--s1)':'var(--s2)',v:out}});
  S.ud={u,cs,lv,ex,hist,evs};
  b.innerHTML=`<div class="rephead" style="margin:0"><h1>${esc(u.display)}</h1><div class="repact"><button class="btn" type="button" id="urep" data-fmt="xlsx" data-user2="1">Export to Excel</button></div></div><p class="sub">${ex.length?`${ex.length} open exception${ex.length>1?'s':''}: ${esc([...new Set(ex.map(e=>CLS[e.cls].l))].join(', '))}.`:'No open exceptions.'} ${lv.length?'Signed in now on '+esc(lv[0].host)+'.':nc.length?'Signed in without a container on '+esc(nc[0].host)+'.':'Not signed in.'}</p>
  <div class="idc">${[['Account',u.domain+'\\'+u.sam],['UPN',u.upn],['SID',u.sid],['Owner status',u.owner],['Region',g.name],['Containers',cs.length+' · '+GB(cs.reduce((a,c)=>a+c.sizeGB,0))]].map(([l,v])=>`<div><span>${esc(l)}</span><b>${esc(v)}</b></div>`).join('')}</div>
  ${ex.length?`<div class="ublk"><h2>Open exceptions</h2><div class="grid" id="g-uexc"></div></div>`:''}
- <div class="row2"><div class="panel"><h2>Container size, last 7 days <small>VHDX file size on the share</small></h2><div class="legend">${trend.length>1?trend.map(t=>`<span><i style="background:${t.c}"></i>${t.n}</span>`).join(''):''}</div><div class="chart" id="u-trend"></div></div>
+ <div class="row2"><div class="panel"><h2>Container size, last 30 days <small>VHDX file size on the share</small></h2><div class="legend">${trend.length>1?trend.map(t=>`<span><i style="background:${t.c}"></i>${t.n}</span>`).join(''):''}</div><div class="chart" id="u-trend"></div></div>
  <div class="panel"><h2>Containers</h2><div class="grid" id="g-ucont"></div></div></div>
  <div class="ublk"><h2>Current attachments</h2><div class="grid" id="g-ulive"></div></div>
- <div class="row2 even"><div class="panel"><h2>Attach history, 7 days</h2><div class="grid" id="g-uhist"></div></div><div class="panel"><h2>FSLogix events, 7 days</h2><div class="grid" id="g-uev"></div></div></div>`;
+ <div class="row2 even"><div class="panel"><h2>Attach history, 30 days</h2><div class="grid" id="g-uhist"></div></div><div class="panel"><h2>FSLogix events, 30 days</h2><div class="grid" id="g-uev"></div></div></div>`;
  ['g-uexc','g-ucont','g-ulive','g-uhist','g-uev'].forEach(id=>delete GRIDS[id]);
  if(ex.length)grid('g-uexc',{noPage:1,rows:ex,onRow:openExc,cols:[{k:'sev',t:'Severity',f:e=>sev(e.sev)},{k:'cls',t:'Exception',v:e=>CLS[e.cls].l},{k:'target',t:'Host / path',f:e=>esc(e.target.length>56?'…'+e.target.slice(-54):e.target)},{k:'first',t:'Open for',f:e=>fDur(NOW-e.first)},{k:'id',t:'ID'}]});
- lineChart($('u-trend'),{x:xs,series:trend,h:220,xf:t=>dmf.format(t),tf:fD,yf:v=>v.toFixed(1)+' GB',label:'Container size over 7 days'});
+ lineChart($('u-trend'),{x:xs,series:trend,h:220,xf:t=>dmf.format(t),tf:fD,yf:v=>v.toFixed(1)+' GB',label:'Container size over 30 days'});
  grid('g-ucont',{noPage:1,rows:cs,cols:[{k:'type',t:'Type'},{k:'relPath',t:'Path',f:c=>`${esc(c.relPath.split('/').pop())}<small>${esc(c.account+'/'+c.share)}</small>`},{k:'sizeGB',t:'Size',num:1,f:c=>GB(c.sizeGB)},{k:'lastWrite',t:'Last write',f:c=>fT(c.lastWrite)},{k:'flags',t:'Flags',f:flagHtml}]});
  grid('g-ulive',{noPage:1,rows:lv,empty:nc.length?'No container attached: '+nc[0].reason+'.':'No attached containers.',cols:[{k:'health',t:'Health',f:x=>hlt(x.health)},{k:'type',t:'Type'},{k:'host',t:'Host',f:x=>`${esc(x.host)}<small>${esc(x.ip)}</small>`},{k:'state',t:'State'},{k:'attach',t:'Attached',f:x=>`${fDur(NOW-x.attach)}<small>since ${fHM(x.attach)}</small>`},{k:'freePct',t:'Free in VHDX',num:1,f:freeBar},{k:'asOf',t:'As of',f:x=>fHM(x.asOf)}]});
- grid('g-uhist',{rows:hist,pageSize:10,cols:[{k:'host',t:'Host',f:h=>`${esc(h.host)}<small>${esc(h.pool)}</small>`},{k:'from',t:'Attached',f:h=>fT(h.from)},{k:'to',t:'Detached',f:h=>h.to?fHM(h.to):'<b>Attached now</b>'},{k:'load',t:'Profile load',num:1,f:h=>loadCell({loadMs:h.load})},{k:'dur',t:'Duration',num:1,f:h=>fDur((h.to||NOW)-h.from)}],empty:'No attachments in 7 days.'});
- grid('g-uev',{rows:evs,pageSize:10,cols:[{k:'t',t:'Time',f:e=>fT(e.t)},{k:'lvl',t:'Level',f:e=>e.lvl==='Information'?'Info':`<b style="color:var(${e.lvl==='Error'?'--hi':'--md'})">${esc(e.lvl)}</b>`},{k:'host',t:'Host'},{k:'msg',t:'Message',f:e=>`<span style="white-space:normal;display:block;min-width:220px">${esc(e.msg)}</span>`}],empty:'No FSLogix events in 7 days.'});
+ grid('g-uhist',{rows:hist,pageSize:10,cols:[{k:'host',t:'Host',f:h=>`${esc(h.host)}<small>${esc(h.pool)}</small>`},{k:'from',t:'Attached',f:h=>fT(h.from)},{k:'to',t:'Detached',f:h=>h.to?fHM(h.to):'<b>Attached now</b>'},{k:'load',t:'Profile load',num:1,f:h=>loadCell({loadMs:h.load})},{k:'dur',t:'Duration',num:1,f:h=>fDur((h.to||NOW)-h.from)}],empty:'No attachments in 30 days.'});
+ grid('g-uev',{rows:evs,pageSize:10,cols:[{k:'t',t:'Time',f:e=>fT(e.t)},{k:'lvl',t:'Level',f:e=>e.lvl==='Information'?'Info':`<b style="color:var(${e.lvl==='Error'?'--hi':'--md'})">${esc(e.lvl)}</b>`},{k:'host',t:'Host'},{k:'msg',t:'Message',f:e=>`<span style="white-space:normal;display:block;min-width:220px">${esc(e.msg)}</span>`}],empty:'No FSLogix events in 30 days.'});
 }
 function renderHealth(){const hosts=Object.values(HOSTS).filter(inR),rep=hosts.filter(h=>!h.ghost),cov=rep.length/Math.max(1,hosts.length)*100;
  const runs=C.runs.filter(inR);
  $('hl-title').textContent=cov>=98?`Data health: coverage ${cov.toFixed(1)}%, all gates pass`:`Data health: coverage ${cov.toFixed(1)}%, below the 98% target`;
  const lagP95=6.8,hb50=2.6,parseP95=38;
- $('hl-kpis').innerHTML=[['Agent coverage',cov.toFixed(1)+'%',`${rep.length} of ${hosts.length} running hosts`,cov<98],['Heartbeat age, median',hb50+' min','gate trips above 10 min'],['Pipeline lag, p95',lagP95+' min','target under 10 min'],['Profile log parse, p95',parseP95+' ms','agent step, budget 1,000 ms'],['Last reconcile run',fDur(NOW-Math.max(...runs.map(r=>r.last)))+' ago',`${runs.length} shares, all ok`],['Orphan gate',(x=>x.length?x.join(', ')+' held':'All pass')(REG.filter(inR).filter(g=>{const hs=Object.values(HOSTS).filter(h=>h.region===g.id);return hs.filter(h=>!h.ghost).length/hs.length<.9}).map(g=>g.id)),'needs coverage ≥ 90% and fresh data']]
+ $('hl-kpis').innerHTML=[['Agent coverage',cov.toFixed(1)+'%',`${rep.length} of ${hosts.length} running hosts`,cov<98],['Heartbeat age, median',hb50+' min','gate trips above 10 min'],['Pipeline lag, p95',lagP95+' min','target under 10 min'],['Profile log parse, p95',parseP95+' ms','agent step, budget 1,000 ms'],['Last reconcile run',fDur(NOW-Math.max(...runs.map(r=>r.last)))+' ago',`${runs.length} shares, all ok`],['Orphan gate',(x=>x.length?x.join(', ')+' held':'All pass')(REG.filter(inR).filter(g=>{const hs=Object.values(HOSTS).filter(h=>h.region===g.id),si=hs.filter(h=>h.ghost).length;return si>1&&1-si/hs.length<.9}).map(g=>g.id)),'held below 90% with two or more VDAs silent']]
   .map(([l,v,n,a])=>`<div class="kpi ${a?'alert':''}"><span>${esc(l)}</span><strong style="font-size:${String(v).length>12?'20px':'28px'}">${esc(v)}</strong><small>${esc(n)}</small></div>`).join('');
  bars('hl-cov',REG.filter(inR).flatMap(g=>g.pools.map(p=>{const all=hosts.filter(h=>h.pool===p.n),ok=all.filter(h=>!h.ghost).length,pc=ok/Math.max(1,all.length)*100;return{h:`${esc(p.n)}`,v:pc,d:pc.toFixed(1)+'%',c:pc<98?'var(--md)':'',t:`${ok} of ${all.length} hosts reporting`}})),100);
  grid('g-missing',{noPage:1,rows:C.missing.filter(inR),cols:[{k:'name',t:'Host'},{k:'pool',t:'Machine catalog'},{k:'why',t:'Finding',f:h=>`<span class="hl ${h.why==='Never reported'?'w':'h'}">${esc(h.why)}</span>`},{k:'lastHb',t:'Last heartbeat',f:h=>h.lastHb?fDur(NOW-h.lastHb)+' ago':'Never'},{k:'img',t:'Image'}],empty:'All running hosts are reporting.'});
  grid('g-runs',{noPage:1,rows:runs,cols:[{k:'account',t:'Account / share',v:r=>r.account+'/'+r.share},{k:'region',t:'Region'},{k:'last',t:'Last run',f:r=>fHM(r.last)},{k:'handles',t:'Handles',num:1,f:r=>N(r.handles)},{k:'locked',t:'Locked VHDs',num:1,f:r=>N(r.locked)},{k:'pages',t:'Pages',num:1},{k:'dur',t:'Duration',num:1,f:r=>(r.dur/1000).toFixed(1)+' s'},{k:'throttled',t:'Throttled',num:1,f:r=>r.throttled?`<b style="color:var(--md)">${r.throttled}</b>`:'0'},{k:'status',t:'Status',f:()=>'<span class="hl">ok</span>'}]});
  const next=(utcH)=>{const d=new Date(NOW);let t=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),utcH);if(t>NOW)t-=D;return t};
- grid('g-sched',{noPage:1,rows:[{j:'FslxAgent (scheduled task on each VDA)',s:'Every 5 min ± 60 s',l:NOW-2*MIN,o:'Log Analytics: FSLx_AgentHeartbeat_CL, FSLx_AgentContainer_CL'},{j:'fn-reconcile',s:'Every 15 min',l:Math.max(...C.runs.map(r=>r.last)),o:'Azure SQL: inv.Exception, inv.Host, inv.JobRun'},
+ grid('g-sched',{noPage:1,rows:[{j:'FslxAgent (scheduled task on each VDA)',s:'Every 5 min ± 60 s',l:NOW-2*MIN,o:'Log Analytics: FSLx_AgentHeartbeat_CL, FSLx_AgentContainer_CL'},{j:'fn-reconcile',s:'Every 15 min',l:Math.max(...C.runs.map(r=>r.last)),o:'Azure SQL: inv.Lock, inv.Exception, inv.Host, inv.JobRun'},
   {j:'fn-inventory, West Europe',s:'Daily 01:00 UTC',l:next(1)+ri(14,22)*MIN,o:'Azure SQL: inv.Container, inv.ContainerDaily'},{j:'fn-inventory, East US 2',s:'Daily 07:00 UTC',l:next(7)+ri(12,20)*MIN,o:'Azure SQL: inv.Container, inv.ContainerDaily'},{j:'fn-inventory, Southeast Asia',s:'Daily 18:00 UTC',l:next(18)+ri(9,15)*MIN,o:'Azure SQL: inv.Container, inv.ContainerDaily'},{j:'fn-identity',s:'Daily 03:30 UTC',l:next(3)+31*MIN,o:'Azure SQL: inv.Owner'},{j:'fn-purge',s:'Daily 02:30 UTC',l:next(2)+30*MIN+4000,o:'Azure SQL: deletes expired history'}],
   cols:[{k:'j',t:'Collector'},{k:'s',t:'Schedule'},{k:'l',t:'Last completed',f:r=>fT(r.l)},{k:'r',t:'Result',f:()=>'<span class="hl">Succeeded</span>'},{k:'o',t:'Writes to',f:r=>`<span style="white-space:normal">${esc(r.o)}</span>`}]});
  const w=t=>`<span style="white-space:normal;display:block;min-width:180px">${esc(t)}</span>`;
- grid('g-ret',{noPage:1,rows:[{d:'Agent heartbeats, attachments, FSLogix events',s:'Log Analytics',k:'7 days',n:'Set on each table. The Azure Monitor Agent can only send here.'},{d:'Containers, owners and hosts as they are now',s:'Azure SQL',k:'While they exist',n:'Removed 7 days after the container or host is gone.'},{d:'Open exceptions',s:'Azure SQL',k:'Until closed',n:'Then 7 days.'},{d:'Daily sizes, job runs',s:'Azure SQL',k:'7 days',n:'Feeds the growth report and the user size chart.'},{d:'Activity log (exports now, actions in Phase 2)',s:'Azure SQL',k:'90 days',n:'Counted from the last event on an action. No portal role can edit or delete it.'}],
+ grid('g-ret',{noPage:1,rows:[{d:'Agent heartbeats, attachments, FSLogix events',s:'Log Analytics',k:'30 days',n:'Set on each table. The Azure Monitor Agent can only send here.'},{d:'Containers, owners and hosts as they are now',s:'Azure SQL',k:'While they exist',n:'Removed 30 days after the container or host is gone.'},{d:'Open exceptions',s:'Azure SQL',k:'Until closed',n:'Then 30 days.'},{d:'Daily sizes, job runs',s:'Azure SQL',k:'30 days',n:'Feeds the growth report and the user size chart.'},{d:'Activity log (exports now, actions from Release 2)',s:'Azure SQL',k:'180 days',n:'Counted from the last event on an action. No portal role can edit or delete it.'}],
   cols:[{k:'d',t:'Data',f:r=>w(r.d)},{k:'s',t:'Store'},{k:'k',t:'Kept for'},{k:'n',t:'Note',f:r=>w(r.n)}]});
 }
 
@@ -588,25 +625,25 @@ const cU=[{t:'User',v:r=>r.user},{t:'Domain',v:r=>r.domain||''},{t:'Account',v:r
 const contCols=[...cU,{t:'Type',v:r=>r.type},{t:'Region',v:r=>RG[r.region].name},{t:'Size (GB)',y:'n2',v:r=>r.sizeGB},{t:'Idle (days)',y:'n0',v:r=>Math.floor((NOW-r.lastWrite)/D)},{t:'Last write (UTC)',y:'dt',v:r=>r.lastWrite},{t:'Owner status',v:r=>r.owner},{t:'VHD files',y:'n0',v:r=>r.vhdCount},{t:'Flags',v:r=>flags(r).map(f=>f[0]).join('; '),w:26},{t:'Storage account',v:r=>r.account},{t:'Share',v:r=>r.share},{t:'Path',v:r=>r.relPath,w:70}];
 const why=c=>[NOW-c.lastWrite>S.idle*D?`Idle over ${S.idle} days`:'',c.owner==='Disabled'?'Owner disabled':'',c.owner==='Not found'?'Owner not found':'',c.vhdCount>1?'Duplicate VHD':''].filter(Boolean).join('; ');
 const REPS={
- summary:{n:'Service summary',d:'The week in one workbook: totals by region, exceptions by class, capacity, profile load and reclaimable storage.',p:'Last 7 days',xo:1,
+ summary:{n:'Service summary',d:'The last 30 days in one workbook: totals by region, exceptions by class, capacity, profile load and reclaimable storage.',p:'Last 30 days',xo:1,
   rows:()=>REG.filter(inR).map(g=>{const l=C.live.filter(r=>r.region===g.id),c=C.containers.filter(r=>r.region===g.id),hs=Object.values(HOSTS).filter(h=>h.region===g.id),st=c.filter(x=>NOW-x.lastWrite>90*D),ld=l.filter(x=>x.loadMs!=null).map(x=>x.loadMs);
    return{g,att:l.length,ses:new Set(l.map(x=>x.sam)).size,c:c.length,gb:c.reduce((a,x)=>a+x.sizeGB,0),st:st.length,sg:st.reduce((a,x)=>a+x.sizeGB,0),hi:C.exc.filter(e=>e.region===g.id&&e.sev==='High').length,cl:C.closed.filter(e=>e.region===g.id).length,p95:pct(ld,.95),cov:hs.filter(h=>!h.ghost).length/hs.length}}),
-  cols:[{t:'Region',v:r=>r.g.name},{t:'Attached now',y:'n0',v:r=>r.att},{t:'Users signed in',y:'n0',v:r=>r.ses},{t:'Containers',y:'n0',v:r=>r.c},{t:'Stored (GB)',y:'n1',v:r=>r.gb},{t:'Stale containers',y:'n0',v:r=>r.st},{t:'Stale (GB)',y:'n1',v:r=>r.sg},{t:'High exceptions open',y:'n0',v:r=>r.hi},{t:'Exceptions closed, 7 days',y:'n0',v:r=>r.cl},{t:'Profile load p95 (s)',y:'n1',v:r=>r.p95==null?null:r.p95/1000},{t:'Agent coverage',y:'p',v:r=>r.cov}],
-  more:()=>[sh('Exceptions by class',[{t:'Exception',v:r=>CLS[r.c].l},{t:'Severity',v:r=>CLS[r.c].s},{t:'Open now',y:'n0',v:r=>r.o},{t:'Closed, 7 days',y:'n0',v:r=>r.x},{t:'Median time open (hours)',y:'n1',v:r=>r.m}],Object.keys(CLS).map(c=>{const x=C.closed.filter(inR).filter(e=>e.cls===c);return{c,o:C.exc.filter(inR).filter(e=>e.cls===c).length,x:x.length,m:x.length?H1(pct(x.map(e=>e.closed-e.first),.5)):null}}).filter(r=>r.o||r.x)),repSheet('capacity'),repSheet('load'),repSheet('reclaim')]},
+  cols:[{t:'Region',v:r=>r.g.name},{t:'Attached now',y:'n0',v:r=>r.att},{t:'Users signed in',y:'n0',v:r=>r.ses},{t:'Containers',y:'n0',v:r=>r.c},{t:'Stored (GB)',y:'n1',v:r=>r.gb},{t:'Stale containers',y:'n0',v:r=>r.st},{t:'Stale (GB)',y:'n1',v:r=>r.sg},{t:'High exceptions open',y:'n0',v:r=>r.hi},{t:'Exceptions closed, 30 days',y:'n0',v:r=>r.cl},{t:'Profile load p95 (s)',y:'n1',v:r=>r.p95==null?null:r.p95/1000},{t:'Agent coverage',y:'p',v:r=>r.cov}],
+  more:()=>[sh('Exceptions by class',[{t:'Exception',v:r=>CLS[r.c].l},{t:'Severity',v:r=>CLS[r.c].s},{t:'Open now',y:'n0',v:r=>r.o},{t:'Closed, 30 days',y:'n0',v:r=>r.x},{t:'Median time open (hours)',y:'n1',v:r=>r.m}],Object.keys(CLS).map(c=>{const x=C.closed.filter(inR).filter(e=>e.cls===c);return{c,o:C.exc.filter(inR).filter(e=>e.cls===c).length,x:x.length,m:x.length?H1(pct(x.map(e=>e.closed-e.first),.5)):null}}).filter(r=>r.o||r.x)),repSheet('capacity'),repSheet('load'),repSheet('reclaim')]},
  containers:{n:'Container inventory',d:'Every Profile and ODFC container at rest, with size, last write, owner status and flags.',p:'Latest daily inventory',rows:()=>C.containers.filter(inR),cols:contCols},
  reclaim:{n:'Reclaimable storage',d:'Containers to review for clean-up: idle, owner disabled or not found, or a duplicate VHD. Largest first.',p:'Latest daily inventory',idle:1,
   rows:()=>C.containers.filter(inR).filter(why).sort((a,b)=>b.sizeGB-a.sizeGB),cols:[{t:'Reason',v:why,w:34},...contCols.filter(c=>c.t!=='Flags')]},
- capacity:{n:'Share capacity and growth',d:'Used space per share for each day, with the change from the day before.',p:'Last 7 days',rows:()=>C.cap.filter(inR),
+ capacity:{n:'Share capacity and growth',d:'Used space per share for each day, with the change from the day before.',p:'Last 30 days',rows:()=>C.cap.filter(inR),
   cols:[{t:'Date',y:'d',v:r=>r.day},{t:'Region',v:r=>RG[r.region].name},{t:'Storage account',v:r=>r.account},{t:'Share',v:r=>r.share},{t:'Containers',y:'n0',v:r=>r.n},{t:'Used (GB)',y:'n1',v:r=>r.used},{t:'Change (GB)',y:'n1',v:r=>r.chg},{t:'Provisioned (GB)',y:'n0',v:r=>r.prov},{t:'Used',y:'p',v:r=>r.used/r.prov}]},
- exceptions:{n:'Exceptions, open and closed',d:'Everything open now, plus what closed in the last 7 days and how long it was open.',p:'Open now + closed in 7 days',rows:()=>[...C.exc,...C.closed].filter(inR).sort((a,b)=>(a.closed?1:0)-(b.closed?1:0)||SEVN[a.sev]-SEVN[b.sev]||a.first-b.first),
+ exceptions:{n:'Exceptions, open and closed',d:'Everything open now, plus what closed in the last 30 days and how long it was open.',p:'Open now + closed in 30 days',rows:()=>[...C.exc,...C.closed].filter(inR).sort((a,b)=>(a.closed?1:0)-(b.closed?1:0)||SEVN[a.sev]-SEVN[b.sev]||a.first-b.first),
   cols:[{t:'ID',v:r=>r.id},{t:'State',v:r=>r.closed?'Closed':'Open'},{t:'Severity',v:r=>r.sev},{t:'Exception',v:r=>CLS[r.cls].l,w:28},{t:'User',v:r=>r.user==='–'?'':r.user},{t:'Account',v:r=>r.sam},{t:'Region',v:r=>RG[r.region].name},{t:'Host or path',v:r=>r.target,w:60},{t:'Opened (UTC)',y:'dt',v:r=>r.first},{t:'Closed (UTC)',y:'dt',v:r=>r.closed||null},{t:'Open for (hours)',y:'n1',v:r=>H1((r.closed||NOW)-r.first)},{t:'SID',v:r=>r.sid,w:46},{t:'Evidence',v:r=>Object.entries(r.ev||{}).filter(([k])=>k!=='Container').map(([k,v])=>k+': '+v).join('; '),w:80}]},
  live:{n:'Attached containers',d:'One row per container attached right now, with host, session state, load time and free space.',p:'Now',rows:()=>C.live.filter(inR),
   cols:[...cU,{t:'Type',v:r=>r.type},{t:'Health',v:r=>r.health},{t:'Host',v:r=>r.host},{t:'Host IP',v:r=>r.ip},{t:'Machine catalog',v:r=>r.pool,w:22},{t:'Region',v:r=>RG[r.region].name},{t:'Session state',v:r=>r.state},{t:'Signed in (UTC)',y:'dt',v:r=>r.logon},{t:'Attached (UTC)',y:'dt',v:r=>r.attach},{t:'Profile load (s)',y:'n1',v:r=>r.loadMs==null?null:r.loadMs/1000},{t:'Used (GB)',y:'n2',v:r=>r.sizeGB},{t:'Free in VHDX',y:'p',v:r=>r.freePct/100},{t:'As of (UTC)',y:'dt',v:r=>r.asOf}]},
- load:{n:'Profile load time',d:'FSLogix profile load at sign-in, per machine catalog and day.',p:'Last 7 days',rows:()=>C.loads.filter(inR),
+ load:{n:'Profile load time',d:'FSLogix profile load at sign-in, per machine catalog and day.',p:'Last 30 days',rows:()=>C.loads.filter(inR),
   cols:[{t:'Date',y:'d',v:r=>r.day},{t:'Machine catalog',v:r=>r.pool,w:22},{t:'Region',v:r=>RG[r.region].name},{t:'Sign-ins',y:'n0',v:r=>r.n},{t:'Median (s)',y:'n1',v:r=>r.p50},{t:'95th percentile (s)',y:'n1',v:r=>r.p95},{t:'Over 30 s',y:'n0',v:r=>r.slow}]},
  coverage:{n:'Agent coverage',d:'Every running VDA with its last agent heartbeat, image and agent version. Silent hosts first.',p:'Now',rows:()=>Object.values(HOSTS).filter(inR).sort((a,b)=>(b.ghost-a.ghost)||(a.name<b.name?-1:1)),
   cols:[{t:'Host',v:r=>r.name},{t:'Status',v:r=>r.ghost?r.why:'Reporting'},{t:'Machine catalog',v:r=>r.pool,w:22},{t:'Region',v:r=>RG[r.region].name},{t:'Last heartbeat (UTC)',y:'dt',v:r=>r.ghost?r.lastHb:r.asOf},{t:'Image',v:r=>r.img,w:22},{t:'Agent version',v:r=>r.why==='Never reported'?'':'0.5.0'},{t:'Started (UTC)',y:'dt',v:r=>r.boot}]},
- activity:{n:'Activity log',d:'Who exported what, setting changes and retention runs. From Phase 2 it also holds every action: who asked, who approved, why, and the result.',p:'Last 90 days',rows:()=>[...C.audit].sort((a,b)=>b.t-a.t),
+ activity:{n:'Activity log',d:'Who exported what, setting changes and retention runs. From Release 2 it also holds every action: who asked, who approved, why, and the result.',p:'Last 180 days',rows:()=>[...C.audit].sort((a,b)=>b.t-a.t),
   cols:[{t:'Time (UTC)',y:'dt',v:r=>r.t},{t:'Event',v:r=>r.ev},{t:'By',v:r=>r.by,w:28},{t:'Target',v:r=>r.tg,w:30},{t:'Outcome',v:r=>r.out},{t:'Detail',v:r=>r.dt,w:50}]}};
 S.rep='summary';S.idle=90;
 const sh=(name,cols,rows)=>({name,cols,rows}),repSheet=id=>sh(REPS[id].n,REPS[id].cols,REPS[id].rows());
@@ -618,7 +655,7 @@ function renderReports(){const R0=REPS[S.rep],rows=R0.rows();
  const clip=(c,r)=>{const t=show(c,r);return t.length>46?`<span title="${esc(t)}">${esc(c.t==='Path'||c.t==='SID'?'…'+t.slice(-42):t.slice(0,44)+'…')}</span>`:esc(t)};
  grid('g-rep',{rows,search:!R0.xo,pageSize:15,empty:'Nothing matches this report.',cols:R0.cols.map((c,i)=>({k:'c'+i,t:c.t.replace(' (UTC)',''),num:c.y&&c.y[0]!=='d',v:r=>show(c,r),s:r=>c.v(r)??'',f:r=>clip(c,r)}))})}
 const stamp=()=>new Date().toISOString().slice(0,16).replace(/[-:]/g,'').replace('T','-');
-const about=(n,rows,f)=>({name:'About',plain:1,rows:[['Report',n],['Region',S.reg==='ALL'?'All regions':RG[S.reg].name],['Rows',rows],['Filter',f||'None'],['Created (UTC)',iso(Date.now())],['Data as of (UTC)',iso(Math.max(...C.live.map(r=>r.asOf),0))],['Data','Generated sample data, not from production'],['History kept','7 days; activity log 90 days']]});
+const about=(n,rows,f)=>({name:'About',plain:1,rows:[['Report',n],['Region',S.reg==='ALL'?'All regions':RG[S.reg].name],['Rows',rows],['Filter',f||'None'],['Created (UTC)',iso(Date.now())],['Data as of (UTC)',iso(Math.max(...C.live.map(r=>r.asOf),0))],['Data','Generated sample data, not from production'],['History kept','30 days; activity log 180 days']]});
 async function exportRep(id,fmt,only){const x=REPS[id],rows=only||x.rows(),nm=`fslogix-${x.n.toLowerCase().replace(/[^a-z]+/g,'-')}-${S.reg.toLowerCase()}-${stamp()}`;
  const full=only?x.rows().length:rows.length,f=only&&rows.length<full?`Table view: ${rows.length} of ${full} rows`:x.idle?`Idle over ${S.idle} days, owner disabled or not found, or duplicate`:'';
  const data=fmt==='csv'?csvOf(x.cols,rows):xlsx([sh(x.xo?'By region':x.n,x.cols,rows),...(x.more?x.more():[]),about(x.n,rows.length,f)]);
@@ -667,7 +704,7 @@ function openExc(e){const c=CLS[e.cls],q=kql(e);
  <dl>${[['User',e.sam?e.user+' ('+e.sam+')':'–'],['SID',e.sid||'–'],['Host / path',e.target],['Open since',fT(e.first)+' ('+fDur(NOW-e.first)+')'],['Consecutive runs',e.consecutive],['Gate',e.gate],...Object.entries(e.ev||{})].map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
  <h2 style="font-size:15px">Runbook</h2><ol>${c.rb.map(s=>`<li>${esc(s)}</li>`).join('')}</ol>
  <div style="display:flex;justify-content:space-between;align-items:center"><h2 style="font-size:15px;margin:0">Query</h2><button class="btn" type="button" data-copytext="kq">Copy</button></div><pre id="kq">${esc(q)}</pre>
- <p class="note">This version is read-only. Close handle, reset, archive and restore arrive in Phase 2. Each will need the Operator role, a reason and a ticket, and will be written to the activity log.</p>
+ <p class="note">This version is read-only. Close handle, reset, archive and restore arrive in Release 2 (archive in Release 3). Each will need the Operator role, a reason and a ticket, and will be written to the activity log.</p>
  <div class="acts">${e.sam?`<button class="btn" type="button" data-user="${esc(e.sam)}">Open user</button>`:''}</div>`;
  $('drawer').hidden=false;$('dr-body').querySelector('[data-close]').focus()}
 const closeDr=()=>{$('drawer').hidden=true};
@@ -678,7 +715,7 @@ function copy(text,msg){const ok=()=>toast(msg);try{navigator.clipboard.writeTex
  function fb(){const h=$('cliphold');h.value=text;h.select();try{document.execCommand('copy');ok()}catch(e){toast('Copy is blocked here; select the text manually')}}}
 
 // ---------- routing ----------
-const VIEWS=['overview','live','containers','exceptions','users','reports','health'];
+const VIEWS=['overview','live','containers','exceptions','users','storage','reports','health'];
 function route(){let v=location.hash.slice(1);if(!VIEWS.includes(v))v='overview';
  VIEWS.forEach(x=>{$('v-'+x).hidden=x!==v});document.querySelectorAll('nav a').forEach(a=>a.toggleAttribute('aria-current',a.getAttribute('href')==='#'+v)&&a.setAttribute('aria-current','page'));
  if(v==='users')renderUser();if(v==='reports')renderReports();window.scrollTo(0,0)}
@@ -686,7 +723,7 @@ function openUser(sam){S.user=sam;$('uq').value=sam;closeDr();if(location.hash==
 
 function renderAll(){const hi=C.exc.filter(inR).filter(e=>e.sev==='High').length;$('nav-hi').textContent=hi||'';$('nav-hi').hidden=!hi;
  const asof=Math.max(...C.live.map(r=>r.asOf),0);$('asof').textContent=asof?'Data as of '+fHM(asof):'';
- renderOverview();renderLive();renderContainers();renderExceptions();renderReports();renderHealth();if(location.hash==='#users')renderUser()}
+ renderOverview();renderLive();renderLocks();renderContainers();renderStorage();renderExceptions();renderReports();renderHealth();if(location.hash==='#users')renderUser()}
 
 // ---------- events ----------
 document.addEventListener('click',ev=>{const t=ev.target.closest('button,tr[data-i]');if(!t)return;

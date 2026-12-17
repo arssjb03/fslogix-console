@@ -1,6 +1,6 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
-    FslxCollector - shared helpers for the FSLogix Console collectors (design v0.5).
+    FslxCollector - shared helpers for the FSLogix Console collectors (design v1.0).
     No Az modules: everything is plain REST with managed-identity tokens, which keeps
     cold starts fast on Flex Consumption and keeps the code readable for the team.
 
@@ -101,7 +101,7 @@ function Get-FslxShare {
 }
 
 function Get-FslxSetting {
-    <# .SYNOPSIS Thresholds from cfg.Setting as a hashtable of numbers. #>
+    <# .SYNOPSIS Thresholds from cfg.Setting as a hashtable of numbers. Every value in that table is a number. #>
     $h = @{}
     foreach ($r in Invoke-FslxSql 'SELECT Name, Value FROM cfg.Setting') { $h[$r.Name] = [double]$r.Value }
     $h
@@ -381,6 +381,6 @@ function ConvertTo-FslxUtc {
 # Lock classification rules
 . "$PSScriptRoot/Classify.ps1"
 
-Export-ModuleMember -Function Get-FslxRegionGate, Get-FslxLockFinding, Get-FslxKey, Get-FslxToken, Get-FslxEndpoint, Invoke-FslxRest, Get-FslxShare, Get-FslxSetting, New-FslxRunId,
+Export-ModuleMember -Function Get-FslxRegionGate, Get-FslxLock, Get-FslxLockFinding, Get-FslxKey, Get-FslxToken, Get-FslxEndpoint, Invoke-FslxRest, Get-FslxShare, Get-FslxSetting, New-FslxRunId,
     ConvertFrom-FslxFolderName, ConvertTo-FslxRelPath, Get-FslxShareHandle, Get-FslxDirectoryListing, Get-FslxVda,
     Invoke-FslxLawQuery, Invoke-FslxSql, ConvertTo-FslxJson, Save-FslxJobRun, ConvertTo-FslxUtc

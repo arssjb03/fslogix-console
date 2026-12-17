@@ -14,8 +14,9 @@ FAIL = {"folder": None}
 
 # user -> (client ip, opened minutes ago)
 HANDLES = {1: ("10.0.0.1", 60), 2: ("10.0.0.2", 300), 3: ("10.0.0.2", 300), 4: ("10.0.0.4", 400), 5: ("10.0.0.3", 90), 6: ("10.0.0.1", 200),
-           7: ("10.9.9.9", 30), 8: ("10.0.0.1", 100), 9: ("10.0.0.1", 3), 10: ("10.0.0.1", 5000)}
-FILES = {i: 10 for i in list(range(1, 13)) + [90, 91]}
+           7: ("10.9.9.9", 30), 8: ("10.0.0.1", 100), 9: ("10.0.0.1", 3), 10: ("10.0.0.1", 5000),
+           13: ("10.0.0.99", 60), 14: ("10.0.2.50", 60), 15: ("10.0.2.60", 120), 16: ("10.0.2.61", 30)}
+FILES = {i: 10 for i in list(range(1, 17)) + [90, 91]}
 
 
 def kusto(kind, csl):
@@ -53,6 +54,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/token": return self.send({"access_token": "t", "expires_on": str(int(NOW.timestamp()) + 7200)})
         if u.path == "/seed": seed(int(q.get("shift", ["0"])[0])); return self.send({"ok": 1})
         if u.path == "/fail": FAIL["folder"] = q.get("user", [None])[0]; return self.send({"ok": 1})
+        if u.path == "/lock": HANDLES[int(q["user"][0])] = (q["ip"][0], int(q["min"][0])); return self.send({"ok": 1})
         if u.path == "/drop": FILES.pop(int(q["user"][0]), None); return self.send({"ok": 1})
         parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/")]   # files/<account>/<share>[/dir]
         assert self.headers.get("x-ms-file-request-intent") == "backup", "OAuth calls need backup intent"
@@ -74,8 +76,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if "ResourceGraph" in self.path:
-            vm = lambda n, ip, p="running": {"host": n, "region": "westeurope", "power": p, "catalog": "CAT-1", "ips": ip}
-            return self.send({"data": [vm("vda1", "10.0.0.1"), vm("vda2", "10.0.0.2"), vm("vda3", "10.0.0.3"), vm("vda99", "10.0.0.99", "deallocated")] + [vm(f"vda{i}", f"10.0.1.{i}") for i in range(5, 25)]})
+            vm = lambda n, ip, p="running", c="CAT-1": {"host": n, "region": "westeurope", "power": p, "catalog": c, "ips": ip}
+            return self.send({"data": [vm("vda1", "10.0.0.1"), vm("vda2", "10.0.0.2"), vm("vda3", "10.0.0.3"), vm("vda99", "10.0.0.99", "deallocated"), vm("vda50", "10.0.2.50", "running", "CAT-2")] + [vm(f"vda{i}", f"10.0.1.{i}") for i in range(5, 25)]})
         if "$batch" in self.path:
             out = []
             for r in body["requests"]:

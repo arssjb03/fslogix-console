@@ -9,7 +9,7 @@ resource "azurerm_log_analytics_workspace" "this" {
   resource_group_name = azurerm_resource_group.this.name
   location            = azurerm_resource_group.this.location
   sku                 = "PerGB2018"
-  retention_in_days   = 30 # workspace minimum; the tables below are set to var.history_days
+  retention_in_days   = 30 # workspace default; the tables below are set to var.history_days
   tags                = var.tags
 }
 

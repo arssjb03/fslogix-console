@@ -1,6 +1,6 @@
 # ---------------------------------------------------------------------------
 # Collector identity — least privilege, read-only everywhere except the console database.
-# Database roles are granted in SQL, see sql/02-access.sql
+# Database roles are granted by deploy.ps1, see the database_users output
 # ---------------------------------------------------------------------------
 
 # Function host storage (deployment package + runtime state)
@@ -23,7 +23,7 @@ resource "azurerm_role_assignment" "collector_func_table" {
 }
 
 # Read FSLogix shares (List Handles / List Files) via OAuth with backup intent.
-# Read-only: cannot write, delete or close handles. Phase 2 will add a separate identity.
+# Read-only: cannot write, delete or close handles. Release 2 adds a separate identity for the actions.
 resource "azurerm_role_assignment" "collector_fslogix_read" {
   for_each             = { for s in var.fslogix_storage : s.account_name => s }
   scope                = each.value.resource_id
@@ -60,7 +60,8 @@ resource "azuread_app_role_assignment" "collector_graph" {
 }
 
 # ---------------------------------------------------------------------------
-# Web app identity - Log Analytics reader, Key Vault for its own sign-in secret, SQL role portal_app
+# Web app identity - reads Log Analytics and Azure Monitor metrics, SQL role portal_app.
+# It has no access to the FSLogix files, in any release.
 # ---------------------------------------------------------------------------
 resource "azurerm_role_assignment" "webapp_law_read" {
   scope                = azurerm_log_analytics_workspace.this.id
@@ -68,8 +69,10 @@ resource "azurerm_role_assignment" "webapp_law_read" {
   principal_id         = azurerm_linux_web_app.portal.identity[0].principal_id
 }
 
-resource "azurerm_role_assignment" "webapp_kv" {
-  scope                = azurerm_key_vault.this.id
-  role_definition_name = "Key Vault Secrets User"
+# F1.4: capacity, IOPS, latency and throttling of each share. Reads metrics and settings, never file data or keys.
+resource "azurerm_role_assignment" "webapp_storage_metrics" {
+  for_each             = { for s in var.fslogix_storage : s.account_name => s }
+  scope                = each.value.resource_id
+  role_definition_name = "Monitoring Reader"
   principal_id         = azurerm_linux_web_app.portal.identity[0].principal_id
 }
